@@ -51,7 +51,7 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.17.0"
+def extractorVersion : String := "0.18.0"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
@@ -78,8 +78,9 @@ structure Config where
   project : String := ""
   /-- Whether to compute the `axioms` facet. -/
   axioms : Bool := true
-  /-- Whether to compute the `bridge.restored` facet, from the bridges in the environment. -/
-  restored : Bool := false
+  /-- The modules holding bridges (mathlib-bridges'): every part imports them too, and the
+  `bridge.restored` facet is computed from their bridges. Empty: no facet. -/
+  restored : Array Name := #[]
   /-- The number of parts to start with; a part that runs out of memory mappings is split. -/
   parts : Nat := 1
   /-- How many parts to run at once. -/
@@ -338,7 +339,9 @@ The caller must have run `enableInitializersExecution`, so that the imported mod
 def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat) : IO Part := do
   initSearchPath (← findSysroot)
   progress t0 s!"importing {mods.size} modules"
-  let env ← importModules (mods.map ({ module := · })) {} (loadExts := true)
+  -- the bridges' modules too, which `bridge.restored` reads; their declarations are not the project's
+  let imports := mods ++ cfg.restored.filter (!mods.contains ·)
+  let env ← importModules (imports.map ({ module := · })) {} (loadExts := true)
   progress t0 s!"imported {env.header.moduleNames.size} modules"
   let requested : Std.HashSet Name := mods.foldl (·.insert ·) {}
 
@@ -504,7 +507,7 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
         is among them", rows)
     progress t0 "axioms facet"
 
-  if cfg.restored then
+  if !cfg.restored.isEmpty then
     let rs ← Restored.roots env
     -- a walk of its own: the context's has hashed what rests on the roots already
     let rows ← Restored.rows env (MeaningGraph.Hash.Walk.new env ctx.meaningWalk.rule) walk owned rs
@@ -784,7 +787,7 @@ partial def runPart (cfg : Config) (workDir : System.FilePath) (mods : Array Nam
   let rootArgs := cfg.roots.foldl (fun a r => a ++ #["--root", r.toString]) #[]
   let args := #["extract-part"] ++ rootArgs ++ #["--modules-file", modsFile.toString,
       "--part-out", outFile.toString] ++ srcArgs ++ (if cfg.axioms then #[] else #["--no-axioms"]) ++
-    (if cfg.restored then #["--restored"] else #[]) ++
+    cfg.restored.foldl (fun a m => a ++ #["--restored", m.toString]) #[] ++
     (if cfg.statements then #[] else #["--no-statements"]) ++
     (if cfg.refs then #[] else #["--no-refs"]) ++ (if cfg.signatures then #[] else #["--no-signatures"]) ++
     (if cfg.upstreamDocs then #[] else #["--no-upstream-docs"]) ++

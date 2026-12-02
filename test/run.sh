@@ -247,7 +247,7 @@ echo '["Fixture.quad", "Fixture.DoubleBig", "Fixture.double_triple", "Fixture.do
   --names "$work/above.json" --out "$work/above-a.json" >/dev/null)
 cp "$work/a2/Fixture/Quad.lean" "$work/c/Fixture/Quad.lean"
 (cd "$work/c" && lake build -q Fixture.Quad Fixture.Bridges >/dev/null)
-(cd "$work/c" && lake env "$bin" extract --root Fixture --restored --out "$work/out-restored" --commit C --repo test/fixture >/dev/null)
+(cd "$work/c" && lake env "$bin" extract --root Fixture --restored Fixture.Bridges --out "$work/out-restored" --commit C --repo test/fixture >/dev/null)
 python3 - "$work/above-a.json" "$work/out-restored" <<'EOF11'
 import json, sys
 from pathlib import Path

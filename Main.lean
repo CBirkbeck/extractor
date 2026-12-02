@@ -29,8 +29,9 @@ Options for `extract`:
   --jobs <n>           run up to n parts at once (default: 1)
   --no-term            skip the `term` notion, which walks every proof term
   --no-axioms          skip the axioms facet
-  --restored           add the bridge.restored facet: each declaration's meaning hash with the
-                       roots that bridges in the environment prove equal keeping their old hashes
+  --restored <Module>  add the bridge.restored facet: each declaration's meaning hash with the
+                       definitions the bridges of <Module> (mathlib-bridges') prove equal keeping
+                       their old hashes; every part imports <Module> too (repeatable)
   --no-statements      skip the statement facet (each statement taken apart and pretty-printed)
   --no-refs            in the statement facet, do not record which constant each identifier names
   --no-signatures      skip the signature facet (every node's signature, for hovers)
@@ -123,7 +124,7 @@ partial def parseOpts (args : List String) (cfg : Config) (extra : List (String 
     | some n => parseOpts rest { cfg with parts := n } extra
     | none => .error s!"--parts expects a number, got `{v}`"
   | "--no-axioms" :: rest => parseOpts rest { cfg with axioms := false } extra
-  | "--restored" :: rest => parseOpts rest { cfg with restored := true } extra
+  | "--restored" :: v :: rest => parseOpts rest { cfg with restored := cfg.restored.push v.toName } extra
   | "--no-statements" :: rest => parseOpts rest { cfg with statements := false } extra
   | "--no-refs" :: rest => parseOpts rest { cfg with refs := false } extra
   | "--no-signatures" :: rest => parseOpts rest { cfg with signatures := false } extra
