@@ -9,7 +9,8 @@
 #
 # Usage: test/run.sh [KEEP_DIR]   (after `lake build` of the extractor)
 #   With KEEP_DIR, the datasets are copied to KEEP_DIR/fixture-a, KEEP_DIR/fixture-b,
-#   KEEP_DIR/fixture-b-partial, KEEP_DIR/fixture-b-closure and KEEP_DIR/fixture-bridges.
+#   KEEP_DIR/fixture-b-partial, KEEP_DIR/fixture-b-closure, KEEP_DIR/fixture-bridges and
+#   KEEP_DIR/fixture-restored.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -228,9 +229,9 @@ assert not ax["sorry"] and set(ax["axioms"]) <= {"propext", "Classical.choice", 
 EOF7
 echo "ok: a bridge from A's double to B's, its old copy with A's hash"
 
-# Above `double`: `double_triple`, stale underneath in B, and `quad` and the structure `DoubleBig`,
-# added to both versions here. bridge_rebuild rebuilds their old versions by substitution, with no old source; the
-# dataset must give each old copy A's meaning hash (the theorem's copy comes from its bridge).
+# Above `double`: `double_triple` and `double_zero`, stale underneath in B, and `quad` and the
+# structure `DoubleBig`, added to both versions here. With `double`'s bridge in B's environment, their
+# meaning hashes with `double` keeping its old hash (the bridge.restored facet) are A's.
 cp -r "$work/a" "$work/a2"
 cat > "$work/a2/Fixture/Quad.lean" <<'EOF8'
 import Fixture.Basic
@@ -241,73 +242,38 @@ structure Fixture.DoubleBig (n : Nat) : Prop where
   big : 10 ≤ Fixture.double n
 EOF8
 (cd "$work/a2" && lake build -q Fixture.Quad >/dev/null)
-echo '["Fixture.quad", "Fixture.double_triple", "Fixture.DoubleBig"]' > "$work/above.json"
+echo '["Fixture.quad", "Fixture.DoubleBig", "Fixture.double_triple", "Fixture.double_zero"]' > "$work/above.json"
 (cd "$work/a2" && lake env "$bin" bridge-hashes --import Fixture.Quad --import Fixture.Uses \
   --names "$work/above.json" --out "$work/above-a.json" >/dev/null)
 cp "$work/a2/Fixture/Quad.lean" "$work/c/Fixture/Quad.lean"
-python3 - "$work/above-a.json" "$work/c/bridge-rebuild.json" <<'EOF9'
-import json, sys
-h = json.load(open(sys.argv[1]))
-json.dump({"spec": "ltb-bridge-rebuild/1", "namespace": "Fixture.Bridges.UpA", "uses": ["Fixture.Bridges.FromA"],
-           "from": {"library": "fixture", "commit": "A", "toolchain": "test"},
-           "goals": [{"name": n, "oldHash": h[n]["hash"]} for n in h]},
-          open(sys.argv[2], "w"))
-EOF9
-cat > "$work/c/Fixture/BridgesUp.lean" <<'EOF10'
-import Fixture.Bridges
-import Fixture.Uses
-import Fixture.Quad
-
-bridge_rebuild "bridge-rebuild.json"
-
-@[bridge] theorem Fixture.Bridges.UpA.bridge.Fixture.quad : _root_.Fixture.Bridges.UpA.goal.Fixture.quad := by
-  intro n
-  unfold _root_.Fixture.Bridges.UpA.OLD.Fixture.quad _root_.Fixture.quad
-  rw [_root_.Fixture.Bridges.FromA.bridge.Fixture.double]
-
-@[bridge] theorem Fixture.Bridges.UpA.bridge.Fixture.double_triple :
-    _root_.Fixture.Bridges.UpA.goal.Fixture.double_triple := by
-  delta _root_.Fixture.Bridges.UpA.goal.Fixture.double_triple
-  have h := _root_.Fixture.Bridges.FromA.bridge.Fixture.double
-  unfold _root_.Fixture.Bridges.FromA.goal.Fixture.double at h
-  simp only [h]
-
-@[bridge] theorem Fixture.Bridges.UpA.bridge.Fixture.DoubleBig : _root_.Fixture.Bridges.UpA.goal.Fixture.DoubleBig := by
-  intro n
-  have h := _root_.Fixture.Bridges.FromA.bridge.Fixture.double
-  unfold _root_.Fixture.Bridges.FromA.goal.Fixture.double at h
-  apply propext
-  constructor <;> intro hb <;> cases hb <;> constructor <;> simp only [h] at * <;> assumption
-
-bridge_complete Fixture.Bridges.UpA
-EOF10
-(cd "$work/c" && lake build -q Fixture.BridgesUp >/dev/null)
-(cd "$work/c" && lake env "$bin" extract --root Fixture.BridgesUp --out "$work/out-bridges-up" --commit C --repo test/fixture >/dev/null)
-python3 - "$work/above-a.json" "$work/out-bridges-up" <<'EOF11'
+(cd "$work/c" && lake build -q Fixture.Quad Fixture.Bridges >/dev/null)
+(cd "$work/c" && lake env "$bin" extract --root Fixture --restored --out "$work/out-restored" --commit C --repo test/fixture >/dev/null)
+python3 - "$work/above-a.json" "$work/out-restored" <<'EOF11'
 import json, sys
 from pathlib import Path
 h = json.load(open(sys.argv[1]))
 c = Path(sys.argv[2])
 decls = {r["name"]: r for r in map(json.loads, (c / "decls.jsonl").read_text().splitlines())}
-goals = {r["decl"]: r for r in map(json.loads, (c / "facets/annotation.bridge_goal.jsonl").read_text().splitlines())}
-assert set(h) == {"Fixture.quad", "Fixture.double_triple", "Fixture.DoubleBig"}, h
+rows = {r["decl"]: r for r in map(json.loads, (c / "facets/bridge.restored.jsonl").read_text().splitlines())}
+assert len(h) == 4, h
 for n in h:
-    old = decls["Fixture.Bridges.UpA.OLD." + n]["hashes"]["meaning"]
-    assert old == h[n]["hash"], (n, old, h[n]["hash"])
-    [g] = goals["Fixture.Bridges.UpA.goal." + n]["entries"]
-    g = json.loads(g) if isinstance(g, str) else g
-    assert g["oldHash"] == h[n]["hash"] and g["of"] == n, g
-    assert decls[n]["hashes"]["meaning"] != old, n
+    r = rows[n]
+    assert r["hash"] == h[n]["hash"] != decls[n]["hashes"]["meaning"], (n, r, h[n])
+    [b] = r["bridges"]
+    assert (b["theorem"], b["of"], b["defeq"], r["defeq"]) == \
+        ("Fixture.Bridges.FromA.bridge.Fixture.double", "Fixture.double", False, False), r
+assert "Fixture.triple" not in rows and "Fixture.IsDouble" not in rows
 EOF11
-echo "ok: old versions rebuilt by substitution above double, with A's hashes"
+echo "ok: hashes with double's old hash restored are A's"
 
 if [ $# -ge 1 ]; then
   mkdir -p "$1"
-  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges"
+  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges" "$1/fixture-restored"
   cp -r "$work/out-a" "$1/fixture-a"
   cp -r "$work/out-b" "$1/fixture-b"
   cp -r "$work/out-b-partial" "$1/fixture-b-partial"
   cp -r "$work/out-b-closure" "$1/fixture-b-closure"
   cp -r "$work/out-bridges" "$1/fixture-bridges"
+  cp -r "$work/out-restored" "$1/fixture-restored"
   echo "kept the datasets in $1"
 fi

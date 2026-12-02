@@ -29,6 +29,8 @@ Options for `extract`:
   --jobs <n>           run up to n parts at once (default: 1)
   --no-term            skip the `term` notion, which walks every proof term
   --no-axioms          skip the axioms facet
+  --restored           add the bridge.restored facet: each declaration's meaning hash with the
+                       roots that bridges in the environment prove equal keeping their old hashes
   --no-statements      skip the statement facet (each statement taken apart and pretty-printed)
   --no-refs            in the statement facet, do not record which constant each identifier names
   --no-signatures      skip the signature facet (every node's signature, for hovers)
@@ -54,6 +56,9 @@ Bridges (the old version of a declaration rebuilt in the new environment, for Tr
   lake env trust-extract bridge-hashes  --import <Module> --names <names.json> --out <f>
   lake env trust-extract bridge-export  --import <Module> --names <cone.json> [--goals <goals.json>]
                                         --namespace <NS> --from-library <L> --from-commit <C> --out <f>
+  lake env trust-extract bridge-restored --import <Module> --names <names.json> --out <f>
+                       the named declarations' meaning hashes with the roots the environment's
+                       bridges prove equal keeping their old hashes (the bridge.restored facet)
 
 Check 2 of the suite's self-checks: Lean's kernel checks each project declaration against its
 closure as a dataset records it, and names what the closure lacks:
@@ -118,6 +123,7 @@ partial def parseOpts (args : List String) (cfg : Config) (extra : List (String 
     | some n => parseOpts rest { cfg with parts := n } extra
     | none => .error s!"--parts expects a number, got `{v}`"
   | "--no-axioms" :: rest => parseOpts rest { cfg with axioms := false } extra
+  | "--restored" :: rest => parseOpts rest { cfg with restored := true } extra
   | "--no-statements" :: rest => parseOpts rest { cfg with statements := false } extra
   | "--no-refs" :: rest => parseOpts rest { cfg with refs := false } extra
   | "--no-signatures" :: rest => parseOpts rest { cfg with signatures := false } extra
@@ -284,7 +290,7 @@ unsafe def main (args : List String) : IO UInt32 := do
       {MeaningGraph.Hash.defaultsHasherName}, Lean {Lean.versionString}"
     return 0
   | sub :: rest =>
-    if sub ∈ ["bridge-closure", "bridge-hashes", "bridge-export"] then
+    if sub ∈ ["bridge-closure", "bridge-hashes", "bridge-export", "bridge-restored"] then
       match parseBridge rest {} with
       | .error e => IO.eprintln s!"{e}\n\n{usage}"; return 2
       | .ok cfg =>
@@ -293,6 +299,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         try
           match sub with
           | "bridge-closure" => Bridge.closure cfg
+          | "bridge-restored" => Restored.run cfg.imports cfg.names.get! cfg.out
           | "bridge-hashes" => Bridge.hashes cfg
           | _ => Bridge.exportCone cfg
           return 0

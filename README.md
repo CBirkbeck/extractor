@@ -210,6 +210,14 @@ references: a definition's type and value, a theorem's statement, and its proof 
 `bridge-export` (old version) writes the cone file: the kernel terms as a DAG, each constant's old
 meaning hash, and the goals asked for.
 
+**Restored hashes.** In an environment with a library and the bridges (a bridges repository that
+requires both), `extract --restored` adds the facet `bridge.restored`: for each declaration resting
+on a goal that a `@[bridge]` theorem on Lean's standard axioms proves, its meaning hash with each such
+goal's declaration keeping its old hash, whether all those are definitionally equal (`defeq`), and
+the bridges used. When that hash is a review's, the declaration differs from the version reviewed
+only at proved bridges, and the review can be carried (S3). `bridge-restored --import <Module>
+--names <names.json> --out <f>` computes the same for named declarations.
+
 ## Build
 
 ```bash

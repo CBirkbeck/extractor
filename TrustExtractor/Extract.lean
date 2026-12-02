@@ -1,6 +1,7 @@
 import MeaningGraph
 import TrustAnnotations
 import TrustExtractor.Util
+import TrustExtractor.Restored
 import TrustExtractor.Source
 import TrustExtractor.Packages
 import TrustExtractor.Statement
@@ -50,7 +51,7 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.16.0"
+def extractorVersion : String := "0.17.0"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
@@ -77,6 +78,8 @@ structure Config where
   project : String := ""
   /-- Whether to compute the `axioms` facet. -/
   axioms : Bool := true
+  /-- Whether to compute the `bridge.restored` facet, from the bridges in the environment. -/
+  restored : Bool := false
   /-- The number of parts to start with; a part that runs out of memory mappings is split. -/
   parts : Nat := 1
   /-- How many parts to run at once. -/
@@ -501,6 +504,17 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
         is among them", rows)
     progress t0 "axioms facet"
 
+  if cfg.restored then
+    let rs ← Restored.roots env
+    -- a walk of its own: the context's has hashed what rests on the roots already
+    let rows ← Restored.rows env (MeaningGraph.Hash.Walk.new env ctx.meaningWalk.rule) walk owned rs
+    facets := facets.push (facetInfo "bridge.restored" "bridge.restored/1" "for each declaration resting \
+        on a rewritten declaration whose old and new versions a bridge in the environment proves \
+        equal (on Lean's standard axioms), its meaning hash with each such root keeping its old \
+        hash, whether all those roots are definitionally equal (`defeq`), and the roots it rests on: \
+        `{theorem, of, oldHash, defeq}`", rows)
+    progress t0 s!"bridge.restored facet: {rs.size} bridged roots, {rows.size} declarations"
+
   if cfg.statements then
     let rows ← statementRows env
       ((ownedInfos.zip ownedProp).map (fun ((n, i), p) => (n, i, p)) ++ upstreamData) cfg.refs
@@ -770,6 +784,7 @@ partial def runPart (cfg : Config) (workDir : System.FilePath) (mods : Array Nam
   let rootArgs := cfg.roots.foldl (fun a r => a ++ #["--root", r.toString]) #[]
   let args := #["extract-part"] ++ rootArgs ++ #["--modules-file", modsFile.toString,
       "--part-out", outFile.toString] ++ srcArgs ++ (if cfg.axioms then #[] else #["--no-axioms"]) ++
+    (if cfg.restored then #["--restored"] else #[]) ++
     (if cfg.statements then #[] else #["--no-statements"]) ++
     (if cfg.refs then #[] else #["--no-refs"]) ++ (if cfg.signatures then #[] else #["--no-signatures"]) ++
     (if cfg.upstreamDocs then #[] else #["--no-upstream-docs"]) ++
