@@ -9,7 +9,7 @@
 #
 # Usage: test/run.sh [KEEP_DIR]   (after `lake build` of the extractor)
 #   With KEEP_DIR, the datasets are copied to KEEP_DIR/fixture-a, KEEP_DIR/fixture-b,
-#   KEEP_DIR/fixture-b-partial and KEEP_DIR/fixture-b-closure.
+#   KEEP_DIR/fixture-b-partial, KEEP_DIR/fixture-b-closure and KEEP_DIR/fixture-bridges.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -187,12 +187,54 @@ EOF5
   echo "FAIL: the kernel check fails with two roots" >&2; exit 1; }
 echo "ok: several roots, one of them a dependency's"
 
+# Bridges: A's `double` (n + n) rebuilt in B, where it is 2 * n, with a goal and its bridge. The
+# dataset records the goal with A's hash, the bridge, and the old copy, whose hash must be A's.
+echo '["Fixture.double"]' > "$work/double.json"
+(cd "$work/a" && lake env "$bin" bridge-export --import Fixture --names "$work/double.json" --goals "$work/double.json" \
+  --namespace Fixture.Bridges.FromA --from-library fixture --from-commit A --out "$work/bridge-cone.json" >/dev/null)
+cp -r "$work/b" "$work/c"
+cp "$work/bridge-cone.json" "$work/c/bridge-cone.json"
+cat > "$work/c/Fixture/Bridges.lean" <<'EOF6'
+import Fixture.Basic
+import TrustAnnotations
+
+bridge_import "bridge-cone.json"
+
+@[bridge] theorem Fixture.Bridges.FromA.bridge.Fixture.double : _root_.Fixture.Bridges.FromA.goal.Fixture.double := by
+  intro n; unfold _root_.Fixture.Bridges.FromA.OLD.Fixture.double _root_.Fixture.double; omega
+EOF6
+(cd "$work/c" && lake build -q Fixture.Bridges >/dev/null)
+(cd "$work/c" && lake env "$bin" extract --root Fixture.Bridges --out "$work/out-bridges" --commit C --repo test/fixture >/dev/null)
+python3 - "$work/out-a" "$work/out-bridges" <<'EOF7'
+import json, sys
+from pathlib import Path
+a, c = (Path(p) for p in sys.argv[1:])
+def decls(d): return {r["name"]: r for r in map(json.loads, (d / "decls.jsonl").read_text().splitlines())}
+def facet(d, f): return {r["decl"]: r for r in map(json.loads, (d / f"facets/{f}.jsonl").read_text().splitlines())}
+da, dc = decls(a), decls(c)
+ns = "Fixture.Bridges.FromA."
+old = da["Fixture.double"]["hashes"]["meaning"]
+assert dc[ns + "OLD.Fixture.double"]["hashes"]["meaning"] == old, (dc[ns + "OLD.Fixture.double"]["hashes"], old)
+assert dc["Fixture.double"]["hashes"]["meaning"] != old
+[goal] = facet(c, "annotation.bridge_goal")[ns + "goal.Fixture.double"]["entries"]
+goal = json.loads(goal) if isinstance(goal, str) else goal
+assert goal["oldHash"] == old and goal["of"] == "Fixture.double" and goal["old"] == ns + "OLD.Fixture.double", goal
+assert goal["from"] == {"library": "fixture", "commit": "A", "toolchain": goal["from"]["toolchain"]}, goal
+[b] = facet(c, "annotation.bridge")[ns + "bridge.Fixture.double"]["entries"]
+b = json.loads(b) if isinstance(b, str) else b
+assert b == {"goal": ns + "goal.Fixture.double"}, b
+ax = facet(c, "axioms")[ns + "bridge.Fixture.double"]
+assert not ax["sorry"] and set(ax["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}, ax
+EOF7
+echo "ok: a bridge from A's double to B's, its old copy with A's hash"
+
 if [ $# -ge 1 ]; then
   mkdir -p "$1"
-  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure"
+  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges"
   cp -r "$work/out-a" "$1/fixture-a"
   cp -r "$work/out-b" "$1/fixture-b"
   cp -r "$work/out-b-partial" "$1/fixture-b-partial"
   cp -r "$work/out-b-closure" "$1/fixture-b-closure"
+  cp -r "$work/out-bridges" "$1/fixture-bridges"
   echo "kept the datasets in $1"
 fi
