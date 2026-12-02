@@ -228,17 +228,20 @@ assert not ax["sorry"] and set(ax["axioms"]) <= {"propext", "Classical.choice", 
 EOF7
 echo "ok: a bridge from A's double to B's, its old copy with A's hash"
 
-# Above `double`: `double_triple`, stale underneath in B, and `quad`, a definition added to both
-# versions here. bridge_rebuild rebuilds their old versions by substitution, with no old source; the
+# Above `double`: `double_triple`, stale underneath in B, and `quad` and the structure `DoubleBig`,
+# added to both versions here. bridge_rebuild rebuilds their old versions by substitution, with no old source; the
 # dataset must give each old copy A's meaning hash (the theorem's copy comes from its bridge).
 cp -r "$work/a" "$work/a2"
 cat > "$work/a2/Fixture/Quad.lean" <<'EOF8'
 import Fixture.Basic
 
 def Fixture.quad (n : Nat) : Nat := Fixture.double n + Fixture.double n
+
+structure Fixture.DoubleBig (n : Nat) : Prop where
+  big : 10 ≤ Fixture.double n
 EOF8
 (cd "$work/a2" && lake build -q Fixture.Quad >/dev/null)
-echo '["Fixture.quad", "Fixture.double_triple"]' > "$work/above.json"
+echo '["Fixture.quad", "Fixture.double_triple", "Fixture.DoubleBig"]' > "$work/above.json"
 (cd "$work/a2" && lake env "$bin" bridge-hashes --import Fixture.Quad --import Fixture.Uses \
   --names "$work/above.json" --out "$work/above-a.json" >/dev/null)
 cp "$work/a2/Fixture/Quad.lean" "$work/c/Fixture/Quad.lean"
@@ -247,7 +250,7 @@ import json, sys
 h = json.load(open(sys.argv[1]))
 json.dump({"spec": "ltb-bridge-rebuild/1", "namespace": "Fixture.Bridges.UpA", "uses": ["Fixture.Bridges.FromA"],
            "from": {"library": "fixture", "commit": "A", "toolchain": "test"},
-           "goals": [{"name": n, "oldHash": h[n]["hash"]} for n in ("Fixture.quad", "Fixture.double_triple")]},
+           "goals": [{"name": n, "oldHash": h[n]["hash"]} for n in h]},
           open(sys.argv[2], "w"))
 EOF9
 cat > "$work/c/Fixture/BridgesUp.lean" <<'EOF10'
@@ -269,6 +272,13 @@ bridge_rebuild "bridge-rebuild.json"
   unfold _root_.Fixture.Bridges.FromA.goal.Fixture.double at h
   simp only [h]
 
+@[bridge] theorem Fixture.Bridges.UpA.bridge.Fixture.DoubleBig : _root_.Fixture.Bridges.UpA.goal.Fixture.DoubleBig := by
+  intro n
+  have h := _root_.Fixture.Bridges.FromA.bridge.Fixture.double
+  unfold _root_.Fixture.Bridges.FromA.goal.Fixture.double at h
+  apply propext
+  constructor <;> intro hb <;> cases hb <;> constructor <;> simp only [h] at * <;> assumption
+
 bridge_complete Fixture.Bridges.UpA
 EOF10
 (cd "$work/c" && lake build -q Fixture.BridgesUp >/dev/null)
@@ -280,7 +290,8 @@ h = json.load(open(sys.argv[1]))
 c = Path(sys.argv[2])
 decls = {r["name"]: r for r in map(json.loads, (c / "decls.jsonl").read_text().splitlines())}
 goals = {r["decl"]: r for r in map(json.loads, (c / "facets/annotation.bridge_goal.jsonl").read_text().splitlines())}
-for n in ("Fixture.quad", "Fixture.double_triple"):
+assert set(h) == {"Fixture.quad", "Fixture.double_triple", "Fixture.DoubleBig"}, h
+for n in h:
     old = decls["Fixture.Bridges.UpA.OLD." + n]["hashes"]["meaning"]
     assert old == h[n]["hash"], (n, old, h[n]["hash"])
     [g] = goals["Fixture.Bridges.UpA.goal." + n]["entries"]
