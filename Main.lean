@@ -47,6 +47,14 @@ Options for `extract`:
                        the same, one module per line, e.g. the failures Lake reports:
                          lake build --no-build 2>&1 | sed -n '/logged failures/,$s/^- //p'
 
+Bridges (the old version of a declaration rebuilt in the new environment, for TrustAnnotations'
+`bridge_import`): a driver computes the cone in rounds, on both versions' toolchains:
+
+  lake env trust-extract bridge-closure --import <Module> --names <roots.json> [--proofs <thms.json>] --out <f>
+  lake env trust-extract bridge-hashes  --import <Module> --names <names.json> --out <f>
+  lake env trust-extract bridge-export  --import <Module> --names <cone.json> [--goals <goals.json>]
+                                        --namespace <NS> --from-library <L> --from-commit <C> --out <f>
+
 Check 2 of the suite's self-checks: Lean's kernel checks each project declaration against its
 closure as a dataset records it, and names what the closure lacks:
 
@@ -188,6 +196,19 @@ partial def parseWellDefined (args : List String) (cfg : WellDefinedFacet.Config
   | "--no-write" :: rest => parseWellDefined rest { cfg with write := false }
   | a :: _ => return .error s!"unknown argument `{a}`"
 
+partial def parseBridge (args : List String) (cfg : Bridge.Config) : Except String Bridge.Config :=
+  match args with
+  | [] => .ok cfg
+  | "--import" :: v :: rest => parseBridge rest { cfg with imports := cfg.imports.push v.toName }
+  | "--out" :: v :: rest => parseBridge rest { cfg with out := v }
+  | "--names" :: v :: rest => parseBridge rest { cfg with names := some v }
+  | "--proofs" :: v :: rest => parseBridge rest { cfg with proofs := some v }
+  | "--goals" :: v :: rest => parseBridge rest { cfg with goals := some v }
+  | "--namespace" :: v :: rest => parseBridge rest { cfg with ns := v }
+  | "--from-library" :: v :: rest => parseBridge rest { cfg with fromLibrary := v }
+  | "--from-commit" :: v :: rest => parseBridge rest { cfg with fromCommit := v }
+  | a :: _ => .error s!"unknown argument `{a}`"
+
 unsafe def main (args : List String) : IO UInt32 := do
   -- Imported modules' `initialize` declarations must run, so that their environment extensions
   -- (in particular `TrustAnnotations`') are registered and receive their imported entries.
@@ -262,4 +283,21 @@ unsafe def main (args : List String) : IO UInt32 := do
       content hash {MeaningGraph.Hash.contentHasherName}, defaults hash \
       {MeaningGraph.Hash.defaultsHasherName}, Lean {Lean.versionString}"
     return 0
+  | sub :: rest =>
+    if sub ∈ ["bridge-closure", "bridge-hashes", "bridge-export"] then
+      match parseBridge rest {} with
+      | .error e => IO.eprintln s!"{e}\n\n{usage}"; return 2
+      | .ok cfg =>
+        if cfg.imports.isEmpty || cfg.names.isNone then
+          IO.eprintln s!"--import and --names are required\n\n{usage}"; return 2
+        try
+          match sub with
+          | "bridge-closure" => Bridge.closure cfg
+          | "bridge-hashes" => Bridge.hashes cfg
+          | _ => Bridge.exportCone cfg
+          return 0
+        catch e =>
+          IO.eprintln s!"error: {e}"; return 1
+    else
+      IO.eprintln usage; return 2
   | _ => IO.eprintln usage; return 2

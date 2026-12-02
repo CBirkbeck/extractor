@@ -189,6 +189,27 @@ comes out `discharged`, `irrelevant`, `refuted`, `open` or `unapplied`.
   those given with `--discharger`, each with `--heartbeats` (default 10000) per obligation.
   `meta.json` records them and the domains, since the results depend on them.
 
+## Bridges
+
+A bridge proves that the old version of a rewritten declaration equals the new one (TrustAnnotations'
+`bridge_import` and `@[bridge]`). Rebuilding the old version in the new environment needs the old
+kernel terms of its **cone**: the constants it refers to, through every constant whose meaning hash
+differs between the versions. Three subcommands compute it with a driver (bridge-gen), each version
+on its own toolchain:
+
+```
+lake env trust-extract bridge-closure --import <Module> --names <roots.json> [--proofs <theorems.json>] --out <f>
+lake env trust-extract bridge-hashes  --import <Module> --names <names.json> --out <f>
+lake env trust-extract bridge-export  --import <Module> --names <cone.json> [--goals <goals.json>] \
+                                      --namespace <NS> --from-library <L> --from-commit <C> --out <f>
+```
+
+`bridge-closure` (old version) gives each constant of the usage closure its kind, meaning hash and
+references: a definition's type and value, a theorem's statement, and its proof when listed in
+`--proofs`. `bridge-hashes` gives named constants their kind and meaning hash where they exist.
+`bridge-export` (old version) writes the cone file: the kernel terms as a DAG, each constant's old
+meaning hash, and the goals asked for.
+
 ## Build
 
 ```bash
