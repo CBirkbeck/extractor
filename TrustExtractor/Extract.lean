@@ -11,7 +11,7 @@ import TrustExtractor.Statement
 The dataset (spec `ltb-dataset/2`, see LeanTrustBuilders/specs) is a directory:
 
 * `meta.json`: what produced the dataset, from what, and which edge files and facets it holds;
-* `decls.jsonl`: one line per node — identity, kind, and the three hashes of the declaration key;
+* `decls.jsonl`: one line per node — identity, kind, and the four hashes of the declaration key;
 * `edges/<notion>.bin`: little-endian `int32` pairs `(source id, target id)`, one file per notion of
   dependency;
 * `facets/<name>.jsonl`: everything else about declarations, one file per facet, keyed by name.
@@ -50,11 +50,11 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.14.1"
+def extractorVersion : String := "0.15.0"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
-def localHasherName : String := "ltb-local/3"
+def localHasherName : String := "ltb-local/4"
 
 /-- What to extract, and where to. -/
 structure Config where
@@ -194,13 +194,15 @@ structure NodeInfo where
   meaning : Option String
   content : Option String
   localHash : String
+  /-- The defaults hash (`ltb-defaults/1`): which tactics fill its data arguments. -/
+  defaults : Option String := none
 deriving Inhabited
 
 def NodeInfo.asJson (n : NodeInfo) : Json :=
   Json.mkObj [("name", toJson n.name.toString), ("module", toJson n.module.toString),
     ("pos", toJson n.pos), ("package", toJson n.package), ("project", toJson n.project),
     ("kind", toJson n.kind), ("isProp", toJson n.isProp), ("meaning", toJson n.meaning),
-    ("content", toJson n.content), ("local", toJson n.localHash)]
+    ("content", toJson n.content), ("local", toJson n.localHash), ("defaults", toJson n.defaults)]
 
 def NodeInfo.ofJson (j : Json) : Except String NodeInfo := do
   return { name := (← j.getObjValAs? String "name").toName
@@ -210,7 +212,8 @@ def NodeInfo.ofJson (j : Json) : Except String NodeInfo := do
            isProp := ← j.getObjValAs? Bool "isProp"
            meaning := (j.getObjValAs? String "meaning").toOption
            content := (j.getObjValAs? String "content").toOption
-           localHash := ← j.getObjValAs? String "local" }
+           localHash := ← j.getObjValAs? String "local"
+           defaults := (j.getObjValAs? String "defaults").toOption }
 
 /-- The notions of dependency, in the order their edge files are written. -/
 def notionNames : Array String := #["statement", "meaning", "term", "source"]
@@ -229,8 +232,8 @@ def followOfName? : String → Option MeaningGraph.Follow
 
 def notionDescription : String → String
   | "statement" => "the declarations the declaration's type mentions, proofs erased, looking through \
-      helpers (rule ltb-meaning/1)"
-  | "meaning" => "what the declaration means, under the rule ltb-meaning/1: the declarations its \
+      helpers (rule ltb-meaning/2)"
+  | "meaning" => "what the declaration means, under the rule ltb-meaning/2: the declarations its \
       content mentions, proofs erased everywhere, looking through helpers. A proof's content is its \
       statement; a definition's, its statement and value; an inductive type's, its type and \
       constructors. The closure over these edges is what coverage is computed over, and what the \
@@ -339,7 +342,7 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
   let moduleOf (n : Name) : Name := (MeaningGraph.moduleNameOf env n).getD .anonymous
 
   -- The project declarations of the requested modules, in module order. Declarations are those a
-  -- person wrote, private ones included (`MeaningGraph.isDeclaration`, the rule `ltb-meaning/1`).
+  -- person wrote, private ones included (`MeaningGraph.isDeclaration`, the rule `ltb-meaning/2`).
   let ctx := MeaningGraph.Context.ofModules env (inRoots cfg.roots)
   progress t0 s!"dependency tables: {ctx.constants.size} project constants, {ctx.exposed.size} exposed"
   let mut positions : Std.HashMap Name Nat := {}
@@ -414,8 +417,8 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
   let infos := ownedInfos ++ otherInfos
   let isProp := ownedProp ++ otherProp
   let nodeNames := infos.map (·.1)
-  -- Hashes: the rule's meaning and local hashes, and the content hash, the same Merkle hash from a
-  -- second walk that keeps proofs (`ltb-content/1`).
+  -- Hashes: the rule's meaning, local and defaults hashes, and the content hash, the same Merkle
+  -- hash from a second walk that keeps proofs (`ltb-content/1`).
   let walk ← runMetaM env (ctx.meaningWalk.visit nodeNames)
   let contentWalk ← runMetaM env (ctx.contentWalk.visit nodeNames)
   progress t0 s!"content walk: {contentWalk.blocks.size} blocks{if contentWalk.unresolved > 0 then s!", {contentWalk.unresolved} unresolved" else ""}"
@@ -435,7 +438,8 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
       kind := kindOf env name info, isProp := isProp[i]!
       meaning := (walk.meaning? name).map hex16
       content := (contentWalk.content? name).map hex16
-      localHash := hex16 lh }
+      localHash := hex16 lh
+      defaults := (walk.defaults? name).map hex16 }
 
   -- Edges, by name.
   let edges := deps
@@ -603,7 +607,8 @@ def writeDataset (cfg : Config) (parts : Array Part) (project : String)
     let hs := Json.mkObj <|
       (match n.meaning with | some h => [("meaning", toJson h)] | none => []) ++
       (match n.content with | some h => [("content", toJson h)] | none => []) ++
-      [("local", toJson n.localHash)]
+      [("local", toJson n.localHash)] ++
+      (match n.defaults with | some h => [("defaults", toJson h)] | none => [])
     Json.mkObj [("id", toJson i), ("name", toJson n.name.toString),
       ("module", toJson n.module.toString), ("package", toJson n.package),
       ("scope", toJson (if n.project then "project" else "upstream")), ("kind", toJson n.kind),
@@ -733,7 +738,8 @@ def writeDataset (cfg : Config) (parts : Array Part) (project : String)
     ("lean", Json.mkObj [("version", toJson Lean.versionString), ("githash", toJson Lean.githash)]),
     ("hasher", Json.mkObj [("meaning", toJson MeaningGraph.Hash.Rule.meaning.name),
       ("local", toJson localHasherName),
-      ("content", toJson MeaningGraph.Hash.contentHasherName)]),
+      ("content", toJson MeaningGraph.Hash.contentHasherName),
+      ("defaults", toJson MeaningGraph.Hash.defaultsHasherName)]),
     ("counts", Json.mkObj [("nodes", toJson nodes.size), ("project", toJson projectNodes.size),
       ("upstream", toJson upstreamNodes.size)]),
     ("modules", Json.mkObj [("file", toJson "modules.jsonl"), ("count", toJson moduleList.size)]),

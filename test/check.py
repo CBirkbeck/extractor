@@ -49,14 +49,15 @@ def main() -> int:
     pinned = (Path(__file__).resolve().parents[1] / "lean-toolchain").read_text().strip()
     check(m["toolchain"] == pinned, f"meta: toolchain is {m['toolchain']}, not the extractor's {pinned}")
     check(m["library"]["commit"] == "A" and m["library"]["root"] == "Fixture", "meta: library")
-    check(m["hasher"]["meaning"] == "ltb-meaning/1" and "name" not in m["hasher"], "meta: meaning hasher")
+    check(m["hasher"]["meaning"] == "ltb-meaning/2" and "name" not in m["hasher"], "meta: meaning hasher")
     check("modules" not in m["library"], "meta: no library.modules")
-    check(m["hasher"]["local"] == "ltb-local/3", "meta: local hasher")
+    check(m["hasher"]["local"] == "ltb-local/4", "meta: local hasher")
+    check(m["hasher"]["defaults"] == "ltb-defaults/1", "meta: defaults hasher")
     check(m["hasher"]["content"] == "ltb-content/1" and "legacy" not in m["hasher"], "meta: content hasher")
     check({e["name"] for e in m["edges"]} == {"statement", "meaning", "term", "source"},
           "meta: edge notions")
-    check(all(set(d["hashes"]) == {"meaning", "local", "content"} for d in a["decls"]),
-          "A: every node has the three hashes")
+    check(all(set(d["hashes"]) == {"meaning", "local", "content", "defaults"} for d in a["decls"]),
+          "A: every node has the four hashes")
     check({"docstring", "source", "axioms", "statement", "annotation.claim", "annotation.example_of",
            "annotation.nonexample_of", "annotation.specifies", "annotation.characterization"}
           <= {f["name"] for f in m["facets"]}, "meta: facets")
@@ -105,6 +106,9 @@ def main() -> int:
     check("rfl" in te.get(F + "triple_one", set()) and a["by_name"]["rfl"]["scope"] == "upstream",
           "A: a lemma only a proof uses is a node, and a term target")
     check(F + "double" in me.get(F + "double_two", set()), "A: meaning double_two → double")
+    # A tactic default is part of what the kernel checked, not of what the declaration means.
+    check("autoParam" not in me.get(F + "bump", set()) and "autoParam" in te.get(F + "bump", set()),
+          "A: bump's tactic default is a term edge, not a meaning edge")
 
     # Hashes between A and B.
     def hashes(ds, name):
@@ -114,25 +118,37 @@ def main() -> int:
         return hashes(a, name_a)[key] == hashes(b, name_b)[key]
 
     expectations = [
-        # name in A, name in B, meaning same?, local same?, content same?
-        ("double", "double", False, False, False),
-        ("triple", "triple", True, True, True),
-        ("double_zero", "double_zero", False, True, False),
-        ("double_triple", "double_triple", False, True, False),
-        ("triple_one", "triple_one", False, False, False),
-        ("triple_two", "triple_two", True, True, False),
-        ("triple_comm", "triple_comm", True, True, True),
-        ("triple_three", "triple_three'", True, True, True),
-        ("triple_pos", "triple_pos", True, True, True),
+        # name in A, name in B, meaning same?, local same?, content same?, defaults same?
+        ("double", "double", False, False, False, True),
+        ("triple", "triple", True, True, True, True),
+        ("double_zero", "double_zero", False, True, False, True),
+        ("double_triple", "double_triple", False, True, False, True),
+        ("triple_one", "triple_one", False, False, False, True),
+        ("triple_two", "triple_two", True, True, False, True),
+        ("triple_comm", "triple_comm", True, True, True, True),
+        ("triple_three", "triple_three'", True, True, True, True),
+        ("triple_pos", "triple_pos", True, True, True, True),
+        # A tactic default is not meaning: the defaults hash sees one that fills data.
+        ("bump", "bump", True, True, False, False),
+        ("Bounded", "Bounded", True, True, False, True),
     ]
-    for na, nb, meaning, local, content in expectations:
-        for key, expected in (("meaning", meaning), ("local", local), ("content", content)):
+    for na, nb, meaning, local, content, defaults in expectations:
+        for key, expected in (("meaning", meaning), ("local", local), ("content", content),
+                              ("defaults", defaults)):
             check(same(F + na, F + nb, key) == expected,
                   f"A→B: {na} → {nb}: {key} hash {'unchanged' if expected else 'changed'}")
     check(F + "triple_three" not in b["by_name"] and F + "triple_three'" in b["by_name"],
           "B: triple_three was renamed")
 
     # Facets.
+    # A default is shown apart from the binder's type: a tactic default by its tactic.
+    stm = {r["decl"]: r for r in b["facets"]["statement"]}
+    [n] = stm[F + "bump"]["binders"]
+    check((n["type"], n.get("default"), n["head"]) == ("Nat", "by exact 3", "Nat"),
+          f"B: bump's binder shows its default apart ({n})")
+    small = next(f for f in stm[F + "Bounded"]["fields"] if f["name"] == "small")
+    check(small["type"] == "val < val + 1" and small.get("default") == "by simp",
+          f"B: Bounded's field shows its default proof apart ({small})")
     src = {r["decl"]: r for r in a["facets"]["source"]}
     check(src[F + "triple_pos"]["keyword"] == "theorem", "A: keyword of triple_pos")
     check(src[F + "double"]["keyword"] == "def", "A: keyword of double")

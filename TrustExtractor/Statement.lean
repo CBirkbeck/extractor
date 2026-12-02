@@ -121,13 +121,34 @@ def binderRole (decl : LocalDecl) : MetaM String := do
 def headConst? (ty : Expr) : Option Name :=
   ty.consumeMData.getAppFn.constName?
 
-/-- The binders `xs` as JSON rows. -/
+/-- A binder's type without its default, and the default as the source writes it after `:=`: the
+value of `optParam T v`, or `by tac` for `autoParam T tac` (the tactic is a `Syntax` constant, read
+back and printed). -/
+def withoutDefault (ty : Expr) : MetaM (Expr × Option String) := do
+  let ty := ty.consumeMData
+  if ty.isAppOfArity ``optParam 2 then
+    return (ty.appFn!.appArg!, some (← ppBounded ty.appArg! 300))
+  if ty.isAppOfArity ``autoParam 2 then
+    let text ← match ty.appArg! with
+      | .const c _ =>
+        match Elab.evalSyntaxConstant (← getEnv) (← getOptions) c with
+        | .ok stx => pure s!"by {(← PrettyPrinter.ppTactic ⟨stx⟩).pretty 100}"
+        | .error _ => pure "by …"
+      | _ => pure "by …"
+    return (ty.appFn!.appArg!, some text)
+  return (ty, none)
+
+/-- The binders `xs` as JSON rows. A binder with a default (`(n : ℕ := 0)`, `(μ : Measure α := by
+volume_tac)`) has its type without it, and the default as `default`. -/
 def bindersJson (xs : Array Expr) (withRefs : Bool) : MetaM (Array Json) :=
   xs.mapM fun x => do
     let decl ← x.fvarId!.getDecl
-    let head := (headConst? decl.type).map (·.toString)
+    let (ty, dflt) ← withoutDefault decl.type
+    let decl := decl.setType ty
+    let head := (headConst? ty).map (·.toString)
     return Json.mkObj <| [("name", toJson (binderDisplayName decl.userName))] ++
-      (← textFields "type" decl.type 2000 withRefs) ++
+      (← textFields "type" ty 2000 withRefs) ++
+      (dflt.map fun d => [("default", toJson d)]).getD [] ++
       [("role", toJson (← binderRole decl)), ("explicit", toJson decl.binderInfo.isExplicit),
        ("implicit", toJson (decl.binderInfo.isImplicit || decl.binderInfo.isStrictImplicit))] ++
       (head.map fun h => [("head", toJson h)]).getD []
@@ -142,8 +163,9 @@ def membersJson (name : Name) (params : Array Expr) (withRefs : Bool) : MetaM (S
     let ty ← instantiateForall ctor.type params
     let fields ← forallTelescope ty fun ys _ => ys.mapM fun y => do
       let decl ← y.fvarId!.getDecl
+      let (fty, dflt) ← withoutDefault decl.type
       return Json.mkObj <| [("name", toJson decl.userName.eraseMacroScopes.toString)] ++
-        (← textFields "type" decl.type 2000 withRefs)
+        (← textFields "type" fty 2000 withRefs) ++ (dflt.map fun d => [("default", toJson d)]).getD []
     return ("fields", fields)
   let ctors ← ind.ctors.toArray.mapM fun c => do
     let some info := env.find? c | return Json.null

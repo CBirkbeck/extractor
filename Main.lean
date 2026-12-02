@@ -259,6 +259,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   | ["version"] =>
     IO.println s!"trust-extract {extractorVersion}, dataset spec {datasetSpec}, \
       meaning hash {MeaningGraph.Hash.Rule.meaning.name}, local hash {localHasherName}, \
-      content hash {MeaningGraph.Hash.contentHasherName}, Lean {Lean.versionString}"
+      content hash {MeaningGraph.Hash.contentHasherName}, defaults hash \
+      {MeaningGraph.Hash.defaultsHasherName}, Lean {Lean.versionString}"
     return 0
   | _ => IO.eprintln usage; return 2

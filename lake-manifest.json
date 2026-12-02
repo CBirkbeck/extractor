@@ -25,7 +25,7 @@
    "type": "git",
    "subDir": null,
    "scope": "",
-   "rev": "5ea9b6112790f60c1474cbca55022e5c2ea53cfb",
+   "rev": "db1b28f8a15e257e6de69a48758366565d001c6a",
    "name": "MeaningGraph",
    "manifestFile": "lake-manifest.json",
    "inputRev": "main",

@@ -104,10 +104,11 @@ edges/<notion>.bin           little-endian int32 pairs (source id, target id)
 facets/<facet>.jsonl         at most one line per declaration, keyed by "decl"
 ```
 
-**The rule** `ltb-meaning/1` (MeaningGraph's `MeaningGraph.Hash`) decides the declarations, and two
+**The rule** `ltb-meaning/2` (MeaningGraph's `MeaningGraph.Hash`) decides the declarations, and two
 walks under it give each hash with its graph: the walk that erases proofs gives the `statement` and
-`meaning` edges and the meaning and local hashes, and the walk that keeps proofs gives the `term`
-edges and the content hash. So each hash follows its graph. Helpers are looked through, and a
+`meaning` edges and the meaning, local and defaults hashes, and the walk that keeps proofs gives the
+`term` edges and the content hash. The first walk also erases tactic defaults (`autoParam T tac` is
+`T`), which only say how elaboration fills an argument left out. So each hash follows its graph. Helpers are looked through, and a
 constructor or recursor stands for its inductive type.
 
 | notion | edges from a declaration to |
@@ -122,6 +123,7 @@ constructor or recursor stands for its inductive type.
 | `meaning` | anything in its `meaning` closure changes, down to Lean core; not on renames |
 | `local` | the declaration itself is rewritten, not when something it uses changes |
 | `content` | anything in its `term` closure changes, proofs included |
+| `defaults` | a tactic that fills one of its data arguments changes (`(μ : Measure α := by volume_tac)`) |
 
 **Facets:** `docstring`, `source` (path, range, keyword), `axioms` (and whether `sorryAx` is among
 them), `statement` (binders with their roles, conclusion, body, fields or constructors, as Lean

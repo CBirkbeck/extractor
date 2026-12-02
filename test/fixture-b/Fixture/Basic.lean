@@ -54,6 +54,14 @@ def one : Pos := ⟨1, one_pos'⟩
 
 instance : Inhabited Pos := ⟨one⟩
 
+/-- A number whose default is filled by a tactic: a data default, which B changes. -/
+def bump (n : Nat := by exact 3) : Nat := n + 1
+
+/-- A structure whose field has a default proof, which B changes. -/
+structure Bounded where
+  val : Nat
+  small : val < val + 1 := by simp
+
 end Fixture
 
 -- A catalogue's annotation of a definition the fixture does not own, and mentions nowhere: it is
