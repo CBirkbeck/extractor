@@ -27,6 +27,18 @@ Options for `extract`:
                        cannot import its modules, typically because the process runs out of
                        memory mappings (vm.max_map_count), is split in two and retried
   --jobs <n>           run up to n parts at once (default: 1)
+  --only-part <i>      run only the i-th of the parts --parts starts with (0-based), and write it
+                       into --parts-out instead of writing the dataset: to run each part on a
+                       machine of its own. Split in two, it is written as its halves
+  --parts-out <dir>    where --only-part writes its parts: part-<label>.json, the label being
+                       the part's index then a or b per halving (3, or 3a and 3b)
+  --merge-parts <dir>  write the dataset from the parts in <dir> and its subdirectories, written
+                       by --only-part for every part, with the same options otherwise: the
+                       dataset extract writes, byte for byte. Fails unless they are those parts,
+                       each extracted by this release with these options. Imports nothing: run
+                       it in a checkout of the project (<dir> outside it), built or not, without
+                       lake env. A root that is a dependency's is the exception: its modules
+                       are those built, so merge where they are built as for the parts
   --no-term            skip the `term` notion, which walks every proof term
   --no-axioms          skip the axioms facet
   --restored <Module>  add the bridge.restored facet: each declaration's meaning hash with the
@@ -142,6 +154,12 @@ partial def parseOpts (args : List String) (cfg : Config) (extra : List (String 
   | "--skip-modules-file" :: v :: rest => parseOpts rest cfg (("skip-modules-file", v) :: extra)
   | "--modules-file" :: v :: rest => parseOpts rest cfg (("modules-file", v) :: extra)
   | "--part-out" :: v :: rest => parseOpts rest cfg (("part-out", v) :: extra)
+  | "--only-part" :: v :: rest =>
+    match v.toNat? with
+    | some _ => parseOpts rest cfg (("only-part", v) :: extra)
+    | none => .error s!"--only-part expects a number, got `{v}`"
+  | "--parts-out" :: v :: rest => parseOpts rest cfg (("parts-out", v) :: extra)
+  | "--merge-parts" :: v :: rest => parseOpts rest cfg (("merge-parts", v) :: extra)
   | a :: _ => .error s!"unknown argument `{a}`"
 
 partial def parseCheck (args : List String) (cfg : Check.Config) (strict : Bool) :
@@ -227,12 +245,23 @@ unsafe def main (args : List String) : IO UInt32 := do
     | .ok (cfg, extra) =>
       if cfg.roots.isEmpty then
         IO.eprintln s!"--root is required\n\n{usage}"; return 2
+      -- All the parts here, one of them only, or none: merging those run elsewhere.
+      let mut run := extract
+      match (extra.lookup "only-part").bind String.toNat?, extra.lookup "parts-out",
+          extra.lookup "merge-parts" with
+      | none, none, none => pure ()
+      | some i, some dir, none => run := (extractChunk · i dir)
+      | none, none, some dir => run := (mergeParts · dir)
+      | _, _, _ =>
+        IO.eprintln s!"--only-part and --parts-out go together, and not with --merge-parts\
+          \n\n{usage}"
+        return 2
       try
         let listed ← match extra.lookup "skip-modules-file" with
           | some f => pure (((← IO.FS.readFile f).splitOn "\n").map (·.trimAscii.toString)
               |>.filter (!·.isEmpty) |>.map (·.toName) |>.toArray)
           | none => pure #[]
-        extract { cfg with skip := cfg.skip ++ listed }
+        run { cfg with skip := cfg.skip ++ listed }
         return 0
       catch e =>
         IO.eprintln s!"error: {e}"; return 1

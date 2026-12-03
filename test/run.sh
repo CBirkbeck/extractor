@@ -5,7 +5,9 @@
 # overlays test/fixture-b (version B), extracts again, and runs test/check.py on the two datasets:
 # it checks the nodes, kinds, edges, facets, and how each hash of the declaration key moves
 # between A and B. Last, extracts B again as if `Fixture.Uses` did not build: that module and the
-# root, which imports it, must be listed as unavailable, and nothing else may change.
+# root, which imports it, must be listed as unavailable, and nothing else may change. Along the way,
+# extracting in parts must give the same dataset whether the parts run in one extraction or one by
+# one (--only-part) and are merged (--merge-parts).
 #
 # Usage: test/run.sh [KEEP_DIR]   (after `lake build` of the extractor)
 #   With KEEP_DIR, the datasets are copied to KEEP_DIR/fixture-a, KEEP_DIR/fixture-b,
@@ -54,6 +56,61 @@ if ! diff -r "$work/cmp-1" "$work/cmp-3" >/dev/null; then
   exit 1
 fi
 echo "ok: extracting in parts, in parallel, gives the same dataset"
+
+# One part per machine: each of those parts run alone (--only-part), into a directory of its own as a
+# workflow's artifacts would be, then merged (--merge-parts) in a copy of the sources, without the
+# build and not under `lake env`. The dataset must be out-a3's, byte for byte, meta.json included.
+only_a3() { (cd "$work/a" && lake env "$bin" extract --root Fixture --out "$work/out-a3-split" --commit A --repo test/fixture "$@"); }
+mkdir "$work/a-sources"
+(cd "$work/a" && cp -r Fixture Fixture.lean lakefile.toml lake-manifest.json lean-toolchain "$work/a-sources/")
+merge_a3() { (cd "$work/a-sources" && "$bin" extract --root Fixture --commit A --repo test/fixture "$@"); }
+for i in 0 1; do
+  only_a3 --parts 3 --only-part $i --parts-out "$work/parts-a3/$i" 2>/dev/null
+done
+if [ -e "$work/out-a3-split" ] || [ -e "$work/out-a3-split.parts" ]; then
+  echo "FAIL: --only-part leaves more than its parts behind" >&2; exit 1
+fi
+merge_a3 --out "$work/out-a3-split" --parts 3 --merge-parts "$work/parts-a3" 2>/dev/null
+if ! diff -r "$work/out-a3" "$work/out-a3-split" >/dev/null; then
+  echo "FAIL: the parts run one by one and merged give another dataset" >&2
+  diff -r "$work/out-a3" "$work/out-a3-split" | head -20 >&2
+  exit 1
+fi
+# What would not give that dataset fails, with a message, and writes nothing: a part past the last, a
+# part missing, parts cut by another --parts, or extracted with other options.
+fails() {  # fails PATTERN COMMAND...: COMMAND exits non-zero and its error says PATTERN
+  local pattern=$1; shift
+  if "$@" >/dev/null 2>"$work/fails.err"; then echo "FAIL: this succeeded: $*" >&2; exit 1; fi
+  grep -qF -- "$pattern" "$work/fails.err" || {
+    echo "FAIL: the error of $* does not say \"$pattern\":" >&2; cat "$work/fails.err" >&2; exit 1; }
+}
+fails "make 2 parts, numbered from 0" only_a3 --parts 3 --only-part 2 --parts-out "$work/parts-a3-past"
+cp -r "$work/parts-a3" "$work/parts-a3-missing"
+rm "$work/parts-a3-missing/1/part-1.json"
+fails "no part file holds the modules of part(s) 1 of 2" \
+  merge_a3 --out "$work/out-a3-bad" --parts 3 --merge-parts "$work/parts-a3-missing"
+fails "does not hold the modules of part 0" merge_a3 --out "$work/out-a3-bad" --parts 4 --merge-parts "$work/parts-a3"
+fails "merge with the release and the options that extracted the parts" \
+  merge_a3 --out "$work/out-a3-bad" --parts 3 --no-term --merge-parts "$work/parts-a3"
+if [ -e "$work/out-a3-bad" ] || [ -e "$work/parts-a3-past/part-2.json" ]; then
+  echo "FAIL: a failed --only-part or --merge-parts wrote something" >&2; exit 1
+fi
+# A part halved because it could not import its modules: the halves of part 0 of --parts 3 are parts
+# 0 and 1 of --parts 4. Under the labels 0a and 0b, with part 1, they merge into 3 parts; under
+# another label they do not.
+for i in 0 1; do
+  only_a3 --parts 4 --only-part $i --parts-out "$work/parts-a4" 2>/dev/null
+done
+mkdir "$work/parts-a3-halved"
+cp "$work/parts-a4/part-0.json" "$work/parts-a3-halved/part-0a.json"
+cp "$work/parts-a4/part-1.json" "$work/parts-a3-halved/part-0b.json"
+cp "$work/parts-a3/1/part-1.json" "$work/parts-a3-halved/"
+merge_a3 --out "$work/out-a3-halved" --parts 3 --merge-parts "$work/parts-a3-halved" 2>/dev/null
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["producer"]["parts"] == 3' "$work/out-a3-halved/meta.json"
+mv "$work/parts-a3-halved/part-0b.json" "$work/parts-a3-halved/part-1b.json"
+fails "does not hold the modules of part 1b" \
+  merge_a3 --out "$work/out-a3-bad" --parts 3 --merge-parts "$work/parts-a3-halved"
+echo "ok: the parts run one by one and merged give the same dataset, and a part missing is caught"
 
 # A dependency linked in from elsewhere is still that dependency: with TrustAnnotations moved out of
 # the packages directory and linked back, nothing changes, its package label included.
@@ -143,6 +200,18 @@ python3 "$here/check_partial.py" "$work/out-b" "$work/out-b-partial"
 # Past the project: the closure along `term`, in one part and in three.
 (cd "$work/b" && lake env "$bin" extract --root Fixture --out "$work/out-b-closure" --commit B --repo test/fixture --upstream-closure term)
 (cd "$work/b" && lake env "$bin" extract --root Fixture --out "$work/out-b-closure3" --commit B --repo test/fixture --upstream-closure term --parts 3 --jobs 2)
+# The same, run part by part into one directory and merged, is the same dataset, byte for byte.
+for i in 0 1; do
+  (cd "$work/b" && lake env "$bin" extract --root Fixture --out "$work/out-b-closure3-split" --commit B --repo test/fixture --upstream-closure term --parts 3 \
+    --only-part $i --parts-out "$work/parts-b-closure3" 2>/dev/null)
+done
+(cd "$work/b" && "$bin" extract --root Fixture --out "$work/out-b-closure3-split" --commit B --repo test/fixture --upstream-closure term --parts 3 \
+  --merge-parts "$work/parts-b-closure3" 2>/dev/null)
+if ! diff -r "$work/out-b-closure3" "$work/out-b-closure3-split" >/dev/null; then
+  echo "FAIL: the closure run part by part and merged differs" >&2
+  diff -r "$work/out-b-closure3" "$work/out-b-closure3-split" | head -20 >&2
+  exit 1
+fi
 python3 "$here/check_closure.py" "$work/out-b" "$work/out-b-closure"
 python3 - "$work/out-b-closure/meta.json" "$work/out-b-closure3/meta.json" <<'EOF2'
 import json, sys
@@ -154,7 +223,7 @@ if ! diff -r "$work/out-b-closure" "$work/out-b-closure3" >/dev/null; then
   diff -r "$work/out-b-closure" "$work/out-b-closure3" | head -20 >&2
   exit 1
 fi
-echo "ok: the closure does not depend on the parts"
+echo "ok: the closure does not depend on the parts, nor on running them one by one"
 
 # Several roots: the fixture and its dependency TrustAnnotations as one project. TrustAnnotations'
 # declarations are then project nodes of their own package, its sources found without --src-dir,

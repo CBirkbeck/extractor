@@ -41,6 +41,10 @@ and hashes of a declaration depend only on what its module can see, so a declara
 same in every part that could compute it, and merging the parts gives the same dataset as a single
 import. Nodes are ordered canonically (project nodes by module name, then by position in the module;
 upstream nodes by name), so the dataset does not depend on how the work was split.
+
+The parts can also run on different machines: `extractChunk` (`--only-part`) runs one of them and
+keeps its files, and `mergeParts` (`--merge-parts`) merges files made that way into the dataset
+`extract` would have written.
 -/
 
 namespace TrustExtractor
@@ -51,7 +55,7 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.18.0"
+def extractorVersion : String := "0.19.0"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
@@ -777,44 +781,12 @@ def writeDataset (cfg : Config) (parts : Array Part) (project : String)
 of memory mappings: the caller splits the part and retries. -/
 def importFailedExit : UInt32 := 3
 
-/-- Runs `extract-part` on `mods` in a child process, splitting and retrying on import failure. -/
-partial def runPart (cfg : Config) (workDir : System.FilePath) (mods : Array Name) (label : String)
-    (t0 : Nat) : IO (Array Part) := do
-  let modsFile := workDir / s!"part-{label}.modules"
-  let outFile := workDir / s!"part-{label}.json"
-  IO.FS.writeFile modsFile ("\n".intercalate (mods.toList.map toString))
-  let srcArgs := cfg.srcDirs.foldl (fun a d => a ++ #["--src-dir", d.toString]) #[]
-  let rootArgs := cfg.roots.foldl (fun a r => a ++ #["--root", r.toString]) #[]
-  let args := #["extract-part"] ++ rootArgs ++ #["--modules-file", modsFile.toString,
-      "--part-out", outFile.toString] ++ srcArgs ++ (if cfg.axioms then #[] else #["--no-axioms"]) ++
-    cfg.restored.foldl (fun a m => a ++ #["--restored", m.toString]) #[] ++
-    (if cfg.statements then #[] else #["--no-statements"]) ++
-    (if cfg.refs then #[] else #["--no-refs"]) ++ (if cfg.signatures then #[] else #["--no-signatures"]) ++
-    (if cfg.upstreamDocs then #[] else #["--no-upstream-docs"]) ++
-    (if cfg.term then #[] else #["--no-term"]) ++
-    (match cfg.upstreamClosure with
-      | some f => #["--upstream-closure", followName f]
-      | none => #[])
-  progress t0 s!"part {label}: {mods.size} modules"
-  let child ← IO.Process.spawn { cmd := (← IO.appPath).toString, args, stdin := .null }
-  let code ← child.wait
-  if code == 0 then
-    let j ← IO.ofExcept (Json.parse (← IO.FS.readFile outFile))
-    let part ← IO.ofExcept (Part.ofJson j)
-    IO.FS.removeFile outFile
-    IO.FS.removeFile modsFile
-    return #[part]
-  else if code == importFailedExit && mods.size > 1 then
-    progress t0 s!"part {label} could not import its modules; splitting it"
-    let half := mods.size / 2
-    return (← runPart cfg workDir (mods.extract 0 half) s!"{label}a" t0) ++
-      (← runPart cfg workDir (mods.extract half mods.size) s!"{label}b" t0)
-  else
-    throw <| IO.userError s!"part {label} failed (exit {code})"
-
-/-- Extracts the dataset: runs the parts in child processes and merges them. -/
-def extract (cfg : Config) : IO Unit := do
-  let t0 ← IO.monoMsNow
+/-- The parts an extraction starts with, each with its index, and the modules it leaves out: the
+modules found (or given), less those unbuilt or skipped and their importers (`unavailable`), cut
+into at most `cfg.parts` runs of consecutive modules. Also the configuration with the source
+directories of every root, as the parts need it. -/
+def startingParts (cfg : Config) (t0 : Nat) :
+    IO (Config × Array (Nat × Array Name) × Array Name) := do
   -- A root none of the source directories has is a dependency's: its sources are in its package's
   -- directory, and only the modules its dependents import are built.
   let depRoots ← cfg.roots.filterM fun r => return !(← hasRoot cfg.srcDirs r)
@@ -845,26 +817,189 @@ def extract (cfg : Config) : IO Unit := do
     progress t0 s!"not extracting {unavailable.size} modules: unbuilt, named with --skip-module, or importing those"
   let skipped : Std.HashSet Name := unavailable.foldl (·.insert ·) {}
   let mods := found.filter (!skipped.contains ·)
-  let project ← projectLabel cfg.project cfg.roots[0]!
-  let workDir := cfg.out.withFileName (cfg.out.fileName.getD "dataset" ++ ".parts")
-  IO.FS.createDirAll workDir
   let n := max 1 (min cfg.parts mods.size)
   let size := (mods.size + n - 1) / n
   let chunks := (Array.range n).map (fun i => (i, mods.extract (i * size) ((i + 1) * size)))
     |>.filter (!·.2.isEmpty)
+  return (cfg, chunks, unavailable)
+
+/-- The directory the children's module lists (and, in `extract`, their parts) are written to, next
+to the dataset; removed once the parts are done. -/
+def workDirOf (cfg : Config) : System.FilePath :=
+  cfg.out.withFileName (cfg.out.fileName.getD "dataset" ++ ".parts")
+
+/-- The two halves a part is split into when it cannot import its modules: its label followed by
+`a`, then by `b`. -/
+def halves (mods : Array Name) : Array Name × Array Name :=
+  (mods.extract 0 (mods.size / 2), mods.extract (mods.size / 2) mods.size)
+
+/-- The file a part is written to, in `dir`: `part-<label>.json`. A part's label is its index among
+the parts the extraction starts with, then `a` or `b` for each time it was halved (`3`, `3a`,
+`3ab`). -/
+def partFile (dir : System.FilePath) (label : String) : System.FilePath :=
+  dir / s!"part-{label}.json"
+
+/-- The options of a part's extraction, as `extract-part` takes them. -/
+def partOptions (cfg : Config) : Array String :=
+  (if cfg.axioms then #[] else #["--no-axioms"]) ++
+    cfg.restored.foldl (fun a m => a ++ #["--restored", m.toString]) #[] ++
+    (if cfg.statements then #[] else #["--no-statements"]) ++
+    (if cfg.refs then #[] else #["--no-refs"]) ++
+    (if cfg.signatures then #[] else #["--no-signatures"]) ++
+    (if cfg.upstreamDocs then #[] else #["--no-upstream-docs"]) ++
+    (if cfg.term then #[] else #["--no-term"]) ++
+    (match cfg.upstreamClosure with
+      | some f => #["--upstream-closure", followName f]
+      | none => #[])
+
+/-- What extracted a part, as `extract-part` records it in the part's file: this release, on this
+Lean, with these options. `mergeParts` merges only parts it would have extracted itself. -/
+def partProducer (cfg : Config) : Json :=
+  Json.mkObj [("version", toJson extractorVersion), ("lean", toJson Lean.githash),
+    ("options", toJson (partOptions cfg))]
+
+/-- Runs `extract-part` on `mods` in a child process, splitting and retrying on import failure.
+Each part is written into `dir` (`partFile`); returns their files, in order. -/
+partial def runPart (cfg : Config) (workDir dir : System.FilePath) (mods : Array Name)
+    (label : String) (t0 : Nat) : IO (Array System.FilePath) := do
+  let modsFile := workDir / s!"part-{label}.modules"
+  let outFile := partFile dir label
+  IO.FS.writeFile modsFile ("\n".intercalate (mods.toList.map toString))
+  let srcArgs := cfg.srcDirs.foldl (fun a d => a ++ #["--src-dir", d.toString]) #[]
+  let rootArgs := cfg.roots.foldl (fun a r => a ++ #["--root", r.toString]) #[]
+  let args := #["extract-part"] ++ rootArgs ++ #["--modules-file", modsFile.toString,
+      "--part-out", outFile.toString] ++ srcArgs ++ partOptions cfg
+  progress t0 s!"part {label}: {mods.size} modules"
+  let child ← IO.Process.spawn { cmd := (← IO.appPath).toString, args, stdin := .null }
+  let code ← child.wait
+  if code == 0 then
+    IO.FS.removeFile modsFile
+    return #[outFile]
+  else if code == importFailedExit && mods.size > 1 then
+    progress t0 s!"part {label} could not import its modules; splitting it"
+    let (a, b) := halves mods
+    return (← runPart cfg workDir dir a s!"{label}a" t0) ++
+      (← runPart cfg workDir dir b s!"{label}b" t0)
+  else
+    throw <| IO.userError s!"part {label} failed (exit {code})"
+
+/-- Reads a part's file. -/
+def readPart (file : System.FilePath) : IO Part := do
+  IO.ofExcept (Part.ofJson (← IO.ofExcept (Json.parse (← IO.FS.readFile file))))
+
+/-- Extracts the dataset: runs the parts in child processes and merges them. -/
+def extract (cfg : Config) : IO Unit := do
+  let t0 ← IO.monoMsNow
+  let (cfg, chunks, unavailable) ← startingParts cfg t0
+  let project ← projectLabel cfg.project cfg.roots[0]!
+  let workDir := workDirOf cfg
+  IO.FS.createDirAll workDir
   -- Up to `jobs` parts at a time, each in its own child process.
   let mut parts : Array Part := #[]
   let jobs := max 1 cfg.jobs
   for w in [0:(chunks.size + jobs - 1) / jobs] do
     let wave := chunks.extract (w * jobs) ((w + 1) * jobs)
-    let tasks ← wave.mapM fun (i, chunk) => IO.asTask (runPart cfg workDir chunk s!"{i}" t0)
+    let tasks ← wave.mapM fun (i, chunk) => IO.asTask do
+      (← runPart cfg workDir workDir chunk s!"{i}" t0).mapM fun file => do
+        let part ← readPart file
+        IO.FS.removeFile file
+        return part
     for t in tasks do
       parts := parts ++ (← IO.ofExcept t.get)
   try IO.FS.removeDirAll workDir catch _ => pure ()
   writeDataset cfg parts project unavailable t0
 
-/-- The `extract-part` subcommand: collects one part and writes it as JSON. Exits with
-`importFailedExit` when importing fails, so that the caller splits the part. -/
+/-- `extract --only-part i --parts-out dir`: runs the `i`-th of the parts `extract` starts with
+(0-based), halving it as `extract` would if it cannot import its modules, and leaves its parts'
+files in `dir` for `mergeParts`, instead of writing the dataset. -/
+def extractChunk (cfg : Config) (i : Nat) (dir : System.FilePath) : IO Unit := do
+  let t0 ← IO.monoMsNow
+  let (cfg, chunks, _) ← startingParts cfg t0
+  let some (_, chunk) := chunks[i]?
+    | throw <| IO.userError s!"--only-part {i}: with --parts {cfg.parts}, the \
+        {chunks.foldl (· + ·.2.size) 0} modules to extract make {chunks.size} parts, numbered \
+        from 0"
+  let workDir := workDirOf cfg
+  IO.FS.createDirAll dir
+  -- The work directory is removed at the end, with whatever is in it.
+  if ← workDir.pathExists then
+    let (w, d) := ((← IO.FS.realPath workDir).toString, (← IO.FS.realPath dir).toString)
+    if d == w || d.startsWith (w ++ "/") then
+      throw <| IO.userError s!"--parts-out {dir} is in the work directory of --out {cfg.out}"
+  IO.FS.createDirAll workDir
+  let files ← runPart cfg workDir dir chunk s!"{i}" t0
+  try IO.FS.removeDirAll workDir catch _ => pure ()
+  progress t0 s!"wrote {", ".intercalate (files.map toString).toList}"
+
+/-- The modules of the part labelled with the index `i` and the halvings `hs` (`ab` in `3ab`): the
+`i`-th of `chunks`, halved as `runPart` halves it. `none` if no part has this label. -/
+def partModules? (chunks : Array (Nat × Array Name)) (i : Nat) (hs : List Char) :
+    Option (Array Name) := do
+  let (_, mods) ← chunks[i]?
+  hs.foldlM (init := mods) fun mods h =>
+    if mods.size < 2 then none
+    else if h == 'a' then some (halves mods).1
+    else if h == 'b' then some (halves mods).2
+    else none
+
+/-- `extract --merge-parts dir`: writes the dataset from the part files in `dir` and its
+subdirectories, written by `extract --only-part` for each part, instead of running the parts. With
+the same options, it is the dataset `extract` writes, byte for byte: the parts are merged in the
+same order. Fails unless the parts are those `extract` would have merged: each was extracted by this
+release with these options (`partProducer`) and holds exactly the modules its label stands for
+(`partModules?`), and together they hold each module to extract once. Imports nothing; only for
+a root that is a dependency's does it look at what is built, as `startingParts` does. -/
+def mergeParts (cfg : Config) (dir : System.FilePath) : IO Unit := do
+  let t0 ← IO.monoMsNow
+  let (cfg, chunks, unavailable) ← startingParts cfg t0
+  -- The part files, in the order `extract` merges its parts: by index, then halves first to last.
+  let mut found : Array (Nat × List Char × System.FilePath) := #[]
+  for file in ← dir.walkDir do
+    let some name := file.fileName | continue
+    unless name.startsWith "part-" && name.endsWith ".json" do continue
+    let label := ((name.drop 5).dropEnd 5).toString.toList
+    let digits := label.takeWhile Char.isDigit
+    let some i := (String.ofList digits).toNat?
+      | throw <| IO.userError s!"{file}: not a part's file (part-<label>.json)"
+    found := found.push (i, label.drop digits.length, file)
+  let files := found.qsort fun (i, a, _) (j, b, _) =>
+    i < j || (i == j && String.ofList a < String.ofList b)
+  let producer := partProducer cfg
+  let mut parts : Array Part := #[]
+  let mut seen : Std.HashMap String System.FilePath := {}
+  for (i, hs, file) in files do
+    let label := s!"{i}{String.ofList hs}"
+    let j ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let made := (j.getObjVal? "producer").toOption.getD Json.null
+    unless made == producer do
+      throw <| IO.userError s!"{file} was extracted by {made.compress}, not {producer.compress}: \
+        merge with the release and the options that extracted the parts"
+    let part ← IO.ofExcept (Part.ofJson j)
+    let mods := part.modules.filterMap (·.getObjValAs? String "name" |>.toOption)
+    let some expected := partModules? chunks i hs
+      | throw <| IO.userError s!"{file}: no part is labelled {label} when --parts {cfg.parts} cuts \
+          these modules into {chunks.size}"
+    let sorted (a : Array String) := a.qsort (· < ·)
+    unless sorted mods == sorted (expected.map toString) do
+      throw <| IO.userError s!"{file} does not hold the modules of part {label} (it holds \
+        {mods.size}, the part {expected.size}): the parts were cut otherwise, with another --parts \
+        or other modules skipped"
+    for m in mods do
+      if let some other := seen.get? m then
+        throw <| IO.userError s!"the module {m} is in two part files, {other} and {file}"
+      seen := seen.insert m file
+    parts := parts.push part
+  let missing := chunks.filter fun (_, mods) => mods.any (!seen.contains ·.toString)
+  unless missing.isEmpty do
+    throw <| IO.userError s!"{dir} lacks parts: no part file holds the modules of part(s) \
+      {", ".intercalate (missing.map (toString ·.1)).toList} of {chunks.size} (extract \
+      --only-part <i> writes part i)"
+  progress t0 s!"merging {parts.size} parts from {dir}"
+  writeDataset cfg parts (← projectLabel cfg.project cfg.roots[0]!) unavailable t0
+
+/-- The `extract-part` subcommand: collects one part and writes it as JSON, with its producer
+(`partProducer`). Exits with `importFailedExit` when importing fails, so that the caller splits the
+part. -/
 def extractPart (cfg : Config) (mods : Array Name) (out : System.FilePath) : IO UInt32 := do
   let t0 ← IO.monoMsNow
   let project ← projectLabel cfg.project cfg.roots[0]!
@@ -878,7 +1013,7 @@ def extractPart (cfg : Config) (mods : Array Name) (out : System.FilePath) : IO 
   match part? with
   | none => return importFailedExit
   | some part =>
-    IO.FS.writeFile out part.asJson.compress
+    IO.FS.writeFile out (part.asJson.setObjVal! "producer" (partProducer cfg)).compress
     return 0
 
 end TrustExtractor

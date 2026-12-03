@@ -71,6 +71,28 @@ copy of the first module it imports. The content hash of a proof resting on such
 edges, and the module recorded for the lemma can then differ between splits; `producer.parts`
 records the split. With the same split, two extractions are byte-identical.
 
+**One part per machine.** `--only-part I --parts-out DIR` runs only the I-th (from 0) of the N parts
+`--parts N` starts with, halved as usual if it cannot import its modules, and writes it into DIR
+instead of writing a dataset: `part-I.json`, or once halved `part-Ia.json` and `part-Ib.json`, and so
+on. It needs the project's build, like any extraction. `--merge-parts DIR`, with the same options
+otherwise (`--parts N`, the skipped modules, the facets), runs no part: it writes the dataset from
+the parts in DIR and its subdirectories, the dataset `extract --parts N` writes, byte for byte. It
+fails, writing nothing, unless the parts are exactly those: each holds the modules its label stands
+for, together they hold every module to extract once, and each was extracted by the same release with
+the same options. The merge imports nothing: run in a checkout of the project at the same commit, it
+reads the sources (to find the modules, and those importing a skipped one), `lake-manifest.json` and
+`lean-toolchain`, and asks git for the commit and whether the checkout is dirty, so DIR belongs
+outside the checkout. It needs neither the build nor `lake env`. In GitHub Actions, a matrix job per
+part uploads its DIR as an artifact, and a last job downloads them all and merges:
+
+```bash
+# job I, in the built checkout
+lake env trust-extract extract --root MyProject --parts 8 --only-part "$I" --parts-out "$RUNNER_TEMP/parts"
+# the last job, in a checkout of the same commit, with every job's parts downloaded
+trust-extract extract --root MyProject --repo owner/name --out "$RUNNER_TEMP/dataset" --parts 8 \
+  --merge-parts "$RUNNER_TEMP/parts"
+```
+
 **Past the project.** By default an upstream constant is a node with no edges of its own.
 `--upstream-closure <statement|meaning|term>` follows dependencies into the libraries underneath:
 every upstream declaration reached becomes a node, with its edges in `upstream-<notion>` files.
@@ -242,7 +264,7 @@ lake build && test/run.sh [KEEP_DIR]
 `test/run.sh` extracts the fixture project `test/fixture` twice and checks the datasets are
 identical, overlays version B (`test/fixture-b`: a definition changed, a statement rewritten, a proof
 changed, a binder and a theorem renamed), extracts again, and checks how each hash moves, the edges
-of each notion and the facets. It also checks extraction in parts, skipped modules, the upstream
-closure, the kernel check (which must catch a dropped edge), the well-definedness facet, and the
-the attributes facet. With `KEEP_DIR`, it keeps the datasets: they are the test vectors of
-specs, evidence-core and referee-site.
+of each notion and the facets. It also checks extraction in parts (in one run, and part by part then
+merged), skipped modules, the upstream closure, the kernel check (which must catch a dropped edge),
+the well-definedness facet, and the attributes facet. With `KEEP_DIR`, it keeps the datasets: they
+are the test vectors of specs, evidence-core and referee-site.
