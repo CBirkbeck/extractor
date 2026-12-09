@@ -536,7 +536,9 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
   if cfg.signatures then
     let rows ← signatureRows env nodeNames cfg.refs
     facets := facets.push (facetInfo "signature" "signature/1" "every node's signature as Lean prints \
-        it (`name (x : α) … : β`), for hovers; with `refs`, as in the statement facet", rows)
+        it (`name (x : α) … : β`, binders with their types), for hovers; with `refs`, as in the \
+        statement facet; for a structure that extends others, `extends`: each parent's type, as \
+        doc-gen4's header shows it", rows)
     progress t0 "signature facet"
 
   -- Annotations on any node. Several parts may report the same one; the merge keeps one copy.
