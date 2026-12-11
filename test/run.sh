@@ -344,6 +344,36 @@ assert "Fixture.triple" not in rows and "Fixture.IsDouble" not in rows
 EOF11
 echo "ok: hashes with double's old hash restored are A's"
 
+# Module docstrings. A Markdown one is recorded as written. A Verso one (`set_option doc.verso true`)
+# is not where Lean keeps Markdown ones, and before 0.19.1 the module had no docstring at all: each
+# is rendered to Markdown, its sections at their level in the module (`#` the title, `##` a section).
+cp -r "$work/b" "$work/v"
+cp -r "$here/fixture-verso/." "$work/v/"
+(cd "$work/v" && lake build -q Fixture.VersoDocs >/dev/null)
+(cd "$work/v" && lake env "$bin" extract --root Fixture.VersoDocs --out "$work/out-verso" --commit V --repo test/fixture >/dev/null)
+python3 - "$work/out-a" "$work/out-verso" <<'EOF12'
+import json, sys
+from pathlib import Path
+a, v = (Path(p) for p in sys.argv[1:])
+def docs(d): return {r["name"]: r["doc"] for r in map(json.loads, (d / "modules.jsonl").read_text().splitlines())}
+markdown = docs(a)
+assert markdown["Fixture.Basic"] == ["# Fixture for the extractor\n\nVersion A. `test/fixture-b` overlays some of these files with a version B, and `test/check.py`\nchecks how every hash of the declaration key moves between the two."], markdown["Fixture.Basic"]
+assert markdown["Fixture"] == [], markdown["Fixture"]
+verso = docs(v)["Fixture.VersoDocs"]
+assert verso == [
+    "# Verso module docstrings, with $x^2$\n\n"
+    "A summary with *emphasis*, **bold** and maths $x^2 + 1$.\n\n"
+    "## Main definitions\n\n"
+    "* `Fixture.double`: a definition of another module.\n\n"
+    "* `Fixture.triple 1` : a term.\n\n"
+    "### A subsection\n\n"
+    "Its text, with `a literal`.",
+    "## Main results\n\n"
+    "* `Fixture.quadruple_zero`, `quadruple`: named once they are declared.",
+], verso
+EOF12
+echo "ok: module docstrings, Markdown as written and Verso rendered to Markdown"
+
 if [ $# -ge 1 ]; then
   mkdir -p "$1"
   rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges" "$1/fixture-restored"

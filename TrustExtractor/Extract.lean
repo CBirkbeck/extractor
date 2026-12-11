@@ -55,7 +55,7 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.19.0"
+def extractorVersion : String := "0.19.1"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
@@ -337,6 +337,28 @@ def recordedPath (ws : Workspace) (cwd file : System.FilePath) : IO String := do
     if f.startsWith d then return (f.drop d.length).toString
   return relativePath cwd file
 
+/-- The module docstrings of `mod`, in source order, each as Markdown.
+
+A Markdown module docstring is given as written. A Verso one (`set_option doc.verso true`) is not
+among `getModuleDoc?`'s: Lean keeps those apart, as snippets (`getVersoModuleDoc?`), and each is
+rendered to Markdown by Lean, as `findDocString?` renders a declaration's Verso docstring. A
+snippet's sections carry their nesting level in the whole module, so a title is `# …` and a section
+under it `## …`, as a Markdown module docstring writes them; like a Markdown one, it has no blank
+lines around it. A module with Markdown docstrings only gets exactly what `getModuleDoc?` holds. -/
+def moduleDocs (env : Environment) (mod : Name) : IO (Array String) := do
+  let markdown := (getModuleDoc? env mod).getD #[]
+  let verso := (getVersoModuleDoc? env mod).getD #[]
+  if verso.isEmpty then return markdown.map (·.doc)
+  let mut docs : Array (Position × String) := markdown.map fun d => (d.declarationRange.pos, d.doc)
+  for snippet in verso do
+    try
+      let text ← Doc.runMarkdown env (Doc.MarkdownM.run' (Doc.ToMarkdown.toMarkdown snippet))
+      docs := docs.push (snippet.declarationRange.pos, text.trimAscii.toString)
+    catch e =>
+      IO.eprintln s!"warning: a Verso module docstring of {mod} could not be rendered, and is left out: {e}"
+  -- Both kinds in one module (the option set part-way through): in source order. The sort is stable.
+  return (docs.insertionSort fun a b => a.1.lt b.1).map (·.2)
+
 /-- Collects one part: imports `mods` and reports on the project declarations of those modules.
 The caller must have run `enableInitializersExecution`, so that the imported modules' extensions
 (among them `TrustAnnotations`') are registered and filled. -/
@@ -562,7 +584,7 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
   for mod in mods do
     let some idx := env.getModuleIdx? mod | continue
     let imports := (env.header.moduleData[idx.toNat]!.imports.map (·.module.toString)).toList.eraseDups.toArray
-    let docs := ((getModuleDoc? env mod).getD #[]).map (·.doc)
+    let docs ← moduleDocs env mod
     let path ← match ← findSource? cfg.srcDirs mod with
       | some p => recordedPath ws cwd p
       | none => pure ""
