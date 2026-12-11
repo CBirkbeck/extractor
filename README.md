@@ -122,6 +122,7 @@ meta.json                    what produced it, from what; its edge files and fac
 decls.jsonl                  one node per line: id, name, module, package, scope, kind, isProp, hashes;
                              the nodes are the project's declarations and what their edges point to
 modules.jsonl                one project module per line: name, path, imports, module docstrings
+                             (Markdown; a Verso one as Lean renders it to Markdown)
 edges/<notion>.bin           little-endian int32 pairs (source id, target id)
 facets/<facet>.jsonl         at most one line per declaration, keyed by "decl"
 ```
