@@ -11,8 +11,8 @@
 #
 # Usage: test/run.sh [KEEP_DIR]   (after `lake build` of the extractor)
 #   With KEEP_DIR, the datasets are copied to KEEP_DIR/fixture-a, KEEP_DIR/fixture-b,
-#   KEEP_DIR/fixture-b-partial, KEEP_DIR/fixture-b-closure, KEEP_DIR/fixture-bridges and
-#   KEEP_DIR/fixture-restored.
+#   KEEP_DIR/fixture-b-partial, KEEP_DIR/fixture-b-closure, KEEP_DIR/fixture-bridges,
+#   KEEP_DIR/fixture-restored, KEEP_DIR/fixture-a2 and KEEP_DIR/fixture-restored-structure.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -338,11 +338,104 @@ for n in h:
     r = rows[n]
     assert r["hash"] == h[n]["hash"] != decls[n]["hashes"]["meaning"], (n, r, h[n])
     [b] = r["bridges"]
-    assert (b["theorem"], b["of"], b["defeq"], r["defeq"]) == \
-        ("Fixture.Bridges.FromA.bridge.Fixture.double", "Fixture.double", False, False), r
+    assert (b["theorem"], b["of"], b["relation"], r["relation"]) == \
+        ("Fixture.Bridges.FromA.bridge.Fixture.double", "Fixture.double", "eq", "eq"), r
 assert "Fixture.triple" not in rows and "Fixture.IsDouble" not in rows
 EOF11
 echo "ok: hashes with double's old hash restored are A's"
+
+# A structure: A's class `Doubler` states its law as a field, C's repackages it in a class
+# `DoublesTo`, its data unchanged. Its cone, exported from A, rebuilt in C: the old copy has A's hash,
+# and its goal (`up-to`: the same data, equivalent `Prop` fields) is proved by `bridge_structure`.
+# With it in C's environment, what rests on `Doubler` (through its type, its projection, its
+# constructor) has A's hash again; a match on it binds the `Prop` field, and is not restored.
+cat > "$work/a2/Fixture/Doubler.lean" <<'EOF13'
+import Fixture.Basic
+
+class Fixture.Doubler (α : Type) [Add α] where
+  dbl : α → α
+  dbl_eq : ∀ a, dbl a = a + a
+
+def Fixture.dblTwice {α : Type} [Add α] [Fixture.Doubler α] (a : α) : α :=
+  Fixture.Doubler.dbl (Fixture.Doubler.dbl a)
+
+theorem Fixture.dblTwice_eq {α : Type} [Add α] [Fixture.Doubler α] (a : α) :
+    Fixture.dblTwice a = (a + a) + (a + a) := by
+  unfold Fixture.dblTwice; rw [Fixture.Doubler.dbl_eq, Fixture.Doubler.dbl_eq]
+
+instance Fixture.natDoubler : Fixture.Doubler Nat := ⟨fun n => n + n, fun _ => rfl⟩
+
+def Fixture.dblOf {α : Type} [Add α] : Fixture.Doubler α → α → α
+  | ⟨f, _⟩ => f
+EOF13
+cat > "$work/c-doubler.lean" <<'EOF14'
+import Fixture.Basic
+
+class Fixture.DoublesTo {α : Type} [Add α] (f : α → α) : Prop where
+  eq : ∀ a, f a = a + a
+
+class Fixture.Doubler (α : Type) [Add α] where
+  dbl : α → α
+  dbl_eq : Fixture.DoublesTo dbl
+
+def Fixture.dblTwice {α : Type} [Add α] [Fixture.Doubler α] (a : α) : α :=
+  Fixture.Doubler.dbl (Fixture.Doubler.dbl a)
+
+theorem Fixture.dblTwice_eq {α : Type} [Add α] [Fixture.Doubler α] (a : α) :
+    Fixture.dblTwice a = (a + a) + (a + a) := by
+  unfold Fixture.dblTwice; rw [(Fixture.Doubler.dbl_eq (α := α)).eq, (Fixture.Doubler.dbl_eq (α := α)).eq]
+
+instance Fixture.natDoubler : Fixture.Doubler Nat := ⟨fun n => n + n, ⟨fun _ => rfl⟩⟩
+
+def Fixture.dblOf {α : Type} [Add α] : Fixture.Doubler α → α → α
+  | ⟨f, _⟩ => f
+EOF14
+(cd "$work/a2" && lake build -q Fixture.Doubler >/dev/null)
+(cd "$work/a2" && lake env "$bin" extract --root Fixture --out "$work/out-a-structure" --commit A2 --repo test/fixture >/dev/null)
+echo '["Fixture.Doubler"]' > "$work/doubler-root.json"
+(cd "$work/a2" && lake env "$bin" bridge-closure --import Fixture.Doubler --names "$work/doubler-root.json" --out "$work/doubler-closure.json" >/dev/null)
+echo '["Fixture.Doubler", "Fixture.Doubler.mk"]' > "$work/doubler-cone.json"
+(cd "$work/a2" && lake env "$bin" bridge-export --import Fixture.Doubler --names "$work/doubler-cone.json" \
+  --goals "$work/doubler-root.json" --namespace Fixture.Bridges.FromA2 --from-library fixture --from-commit A \
+  --out "$work/c/doubler-cone.json" >/dev/null)
+cp "$work/c-doubler.lean" "$work/c/Fixture/Doubler.lean"
+cat > "$work/c/Fixture/DoublerBridges.lean" <<'EOF15'
+import Fixture.Doubler
+import TrustAnnotations
+
+bridge_import "doubler-cone.json"
+
+@[bridge] theorem Fixture.Bridges.FromA2.bridge.Fixture.Doubler : _root_.Fixture.Bridges.FromA2.goal.Fixture.Doubler := by
+  bridge_structure
+EOF15
+(cd "$work/c" && lake build -q Fixture.DoublerBridges >/dev/null)
+(cd "$work/c" && lake env "$bin" extract --root Fixture --restored Fixture.DoublerBridges --out "$work/out-restored-doubler" \
+  --commit C --repo test/fixture >/dev/null)
+python3 - "$work/out-a-structure" "$work/doubler-closure.json" "$work/out-restored-doubler" <<'EOF16'
+import json, sys
+from pathlib import Path
+closure = json.load(open(sys.argv[2]))
+h = {r["name"]: {"hash": r["hashes"]["meaning"]} for r in map(json.loads, (Path(sys.argv[1]) / "decls.jsonl").read_text().splitlines())}
+c = Path(sys.argv[3])
+assert closure["Fixture.Doubler"]["kind"] == "induct" and closure["Fixture.Doubler"]["structure"], closure["Fixture.Doubler"]
+assert closure["Fixture.Doubler.mk"]["induct"] == "Fixture.Doubler", closure["Fixture.Doubler.mk"]
+decls = {r["name"]: r for r in map(json.loads, (c / "decls.jsonl").read_text().splitlines())}
+def facet(f): return {r["decl"]: r for r in map(json.loads, (c / f"facets/{f}.jsonl").read_text().splitlines())}
+ns = "Fixture.Bridges.FromA2."
+assert decls[ns + "OLD.Fixture.Doubler"]["hashes"]["meaning"] == h["Fixture.Doubler"]["hash"] != decls["Fixture.Doubler"]["hashes"]["meaning"]
+[goal] = facet("annotation.bridge_goal")[ns + "goal.Fixture.Doubler"]["entries"]
+goal = json.loads(goal) if isinstance(goal, str) else goal
+assert (goal["relation"], goal["oldHash"]) == ("up-to", h["Fixture.Doubler"]["hash"]), goal
+rows = facet("bridge.restored")
+for n in ["Fixture.dblTwice", "Fixture.dblTwice_eq", "Fixture.natDoubler"]:
+    r = rows[n]
+    assert r["hash"] == h[n]["hash"] != decls[n]["hashes"]["meaning"], (n, r, h[n])
+    [b] = r["bridges"]
+    assert (b["theorem"], b["of"], b["relation"], r["relation"]) == \
+        (ns + "bridge.Fixture.Doubler", "Fixture.Doubler", "up-to", "up-to"), r
+assert rows["Fixture.dblOf"]["hash"] != h["Fixture.dblOf"]["hash"], rows["Fixture.dblOf"]
+EOF16
+echo "ok: a structure's bridge (up-to), and hashes with its old hash restored are A's"
 
 # Module docstrings. A Markdown one is recorded as written. A Verso one (`set_option doc.verso true`)
 # is not where Lean keeps Markdown ones, and before 0.19.1 the module had no docstring at all: each
@@ -376,12 +469,15 @@ echo "ok: module docstrings, Markdown as written and Verso rendered to Markdown"
 
 if [ $# -ge 1 ]; then
   mkdir -p "$1"
-  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges" "$1/fixture-restored"
+  rm -rf "$1/fixture-a" "$1/fixture-b" "$1/fixture-b-partial" "$1/fixture-b-closure" "$1/fixture-bridges" "$1/fixture-restored" \
+    "$1/fixture-a2" "$1/fixture-restored-structure"
   cp -r "$work/out-a" "$1/fixture-a"
   cp -r "$work/out-b" "$1/fixture-b"
   cp -r "$work/out-b-partial" "$1/fixture-b-partial"
   cp -r "$work/out-b-closure" "$1/fixture-b-closure"
   cp -r "$work/out-bridges" "$1/fixture-bridges"
   cp -r "$work/out-restored" "$1/fixture-restored"
+  cp -r "$work/out-a-structure" "$1/fixture-a2"
+  cp -r "$work/out-restored-doubler" "$1/fixture-restored-structure"
   echo "kept the datasets in $1"
 fi

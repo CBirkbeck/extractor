@@ -216,7 +216,8 @@ comes out `discharged`, `irrelevant`, `refuted`, `open` or `unapplied`.
 
 ## Bridges
 
-A bridge proves that the old version of a rewritten declaration equals the new one (TrustAnnotations'
+A bridge proves that the old version of a rewritten declaration equals the new one, or for a
+structure that the two correspond: the same data and equivalent `Prop` fields (TrustAnnotations'
 `bridge_import` and `@[bridge]`). Rebuilding the old version in the new environment needs the old
 kernel terms of its **cone**: the constants it refers to, through every constant whose meaning hash
 differs between the versions. Three subcommands compute it with a driver (bridge-gen), each version
@@ -231,16 +232,22 @@ lake env trust-extract bridge-export  --import <Module> --names <cone.json> [--g
 
 `bridge-closure` (old version) gives each constant of the usage closure its kind, meaning hash and
 references: a definition's type and value, a theorem's statement, and its proof when listed in
-`--proofs`. `bridge-hashes` gives named constants their kind and meaning hash where they exist.
-`bridge-export` (old version) writes the cone file: the kernel terms as a DAG, each constant's old
-meaning hash, and the goals asked for.
+`--proofs`; an inductive type's types and constructors. It says whether an inductive type is a
+structure (alone in its block, one constructor, no indices, not recursive), and which inductive type a
+constructor or recursor belongs to. `bridge-hashes` gives named constants their kind and meaning hash
+where they exist. `bridge-export` (old version) writes the cone file: the kernel terms as a DAG, each
+constant's old meaning hash, and the goals asked for. It rebuilds definitions, theorems and
+structures (a structure with its constructor).
 
 **Restored hashes.** In an environment with a library and the bridges (a bridges repository that
 requires both), `extract --restored <Module>` (the module holding the bridges, which every part then
 imports) adds the facet `bridge.restored`: for each declaration resting
-on a goal that a `@[bridge]` theorem on Lean's standard axioms proves, its meaning hash with each such
-goal's declaration keeping its old hash, whether all those are definitionally equal (`defeq`), and
-the bridges used. When that hash is a review's, the declaration differs from the version reviewed
+on a goal that a `@[bridge]` theorem on Lean's standard axioms proves, whose `OLD` copy has the old
+hash the goal records, its meaning hash with each such goal's declaration keeping its old hash (a
+structure's constructor and recursor with it), the bridges used, each with its relation, and the
+weakest of those: `defeq` (definitionally equal), `eq` (proved equal), `up-to` (a structure proved
+to correspond). A declaration that matches on a rewritten structure binds its `Prop` fields with
+their types, and is not restored. When that hash is a review's, the declaration differs from the version reviewed
 only at proved bridges, and the review can be carried (S3). `bridge-restored --import <Module>
 --names <names.json> --out <f>` computes the same for named declarations.
 

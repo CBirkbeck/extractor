@@ -42,8 +42,9 @@ Options for `extract`:
   --no-term            skip the `term` notion, which walks every proof term
   --no-axioms          skip the axioms facet
   --restored <Module>  add the bridge.restored facet: each declaration's meaning hash with the
-                       definitions the bridges of <Module> (mathlib-bridges') prove equal keeping
-                       their old hashes; every part imports <Module> too (repeatable)
+                       definitions the bridges of <Module> (mathlib-bridges') prove equal, and the
+                       structures they prove to correspond, keeping their old hashes; every part
+                       imports <Module> too (repeatable)
   --no-statements      skip the statement facet (each statement taken apart and pretty-printed)
   --no-refs            in the statement facet, do not record which constant each identifier names
   --no-signatures      skip the signature facet (every node's signature, for hovers)
@@ -71,7 +72,8 @@ Bridges (the old version of a declaration rebuilt in the new environment, for Tr
                                         --namespace <NS> --from-library <L> --from-commit <C> --out <f>
   lake env trust-extract bridge-restored --import <Module> --names <names.json> --out <f>
                        the named declarations' meaning hashes with the roots the environment's
-                       bridges prove equal keeping their old hashes (the bridge.restored facet)
+                       bridges prove equal, or corresponding, keeping their old hashes (the
+                       bridge.restored facet)
 
 Check 2 of the suite's self-checks: Lean's kernel checks each project declaration against its
 closure as a dataset records it, and names what the closure lacks:
