@@ -55,7 +55,7 @@ open Lean
 def datasetSpec : String := "ltb-dataset/2"
 
 /-- This extractor's version. -/
-def extractorVersion : String := "0.19.2"
+def extractorVersion : String := "0.20.1"
 
 /-- The name of the local hash, `MeaningGraph.Hash.Walk.localHash`, recorded in `meta.json`. Bump it
 whenever that changes, since stored records compare against it. -/
@@ -537,11 +537,12 @@ def collectPart (cfg : Config) (mods : Array Name) (project : String) (t0 : Nat)
     let rs ← Restored.roots env
     -- a walk of its own: the context's has hashed what rests on the roots already
     let rows ← Restored.rows env (MeaningGraph.Hash.Walk.new env ctx.meaningWalk.rule) walk owned rs
-    facets := facets.push (facetInfo "bridge.restored" "bridge.restored/1" "for each declaration resting \
+    facets := facets.push (facetInfo "bridge.restored" "bridge.restored/2" "for each declaration resting \
         on a rewritten declaration whose old and new versions a bridge in the environment proves \
-        equal (on Lean's standard axioms), its meaning hash with each such root keeping its old \
-        hash, whether all those roots are definitionally equal (`defeq`), and the roots it rests on: \
-        `{theorem, of, oldHash, defeq}`", rows)
+        equal, or for a structure corresponding (on Lean's standard axioms, the old copy having the \
+        old hash), its meaning hash with each such root keeping its old hash, the weakest relation \
+        of those roots (`defeq`, `eq`, `up-to`), and the roots it rests on: \
+        `{theorem, of, oldHash, relation}`", rows)
     progress t0 s!"bridge.restored facet: {rs.size} bridged roots, {rows.size} declarations"
 
   if cfg.statements then

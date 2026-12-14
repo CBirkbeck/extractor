@@ -5,19 +5,22 @@ import TrustExtractor.Util
 /-!
 # Bridges: the cone of an old version, for `bridge_import`
 
-A bridge proves that the old version of a declaration equals the new one (TrustAnnotations'
-`bridge_import`, `@[bridge]`). Rebuilding the old version in the new environment needs its old
+A bridge proves that the old version of a declaration equals the new one, or for a structure that
+the two correspond (TrustAnnotations' `bridge_import`, `@[bridge]`). Rebuilding the old version in the new environment needs its old
 kernel terms, and those of every constant it refers to that differs between the two versions:
 the **cone**. Finding it takes both versions, each on its own toolchain, so it is computed in
 rounds by a driver, from three subcommands:
 
 * `bridge-closure` (old version): the usage closure of some constants, each with its kind, meaning
-  hash, and the constants its content refers to. A definition's content is its type and value, a
+  hash, the constants its content refers to, whether an inductive type is a structure (one
+  constructor, no indices, not recursive, alone in its block), and a constructor's or recursor's
+  inductive type. A definition's content is its type and value, a
   theorem's its statement, and also its proof when the theorem is listed in `--proofs` (a theorem
   whose statement changed needs its proof rebuilt too).
 * `bridge-hashes` (either version): the kind and meaning hash of named constants, when they exist.
 * `bridge-export` (old version): the cone file `bridge_import` reads: the kernel terms of the named
-  constants, with their old meaning hashes, and the goals asked for.
+  constants, with their old meaning hashes, and the goals asked for. Definitions, theorems and
+  structures (with their constructors and recursors) can be rebuilt.
 
 Hashes are the rule's (`MeaningGraph.Hash`), so the old version's must be computed by a build of
 the same rule on the old toolchain.
@@ -47,6 +50,19 @@ def encName (n : Name) : Json :=
     | .str _ s => Json.str s
     | .num _ k => toJson k
     | .anonymous => Json.null)
+
+/-- Whether `n` is a structure: an inductive type alone in its block, with one constructor, no
+indices, not recursive. -/
+def isStructure (env : Environment) (n : Name) : Bool :=
+  match env.find? n with
+  | some (.inductInfo v) => v.all.length == 1 && v.ctors.length == 1 && v.numIndices == 0 && !v.isRec && v.numNested == 0
+  | _ => false
+
+/-- The inductive type a constructor or recursor belongs to. -/
+def inductOf? : ConstantInfo → Option Name
+  | .ctorInfo v => some v.induct
+  | .recInfo v => v.all.head?
+  | _ => none
 
 def kindOf : ConstantInfo → String
   | .thmInfo _ => "thm" | .defnInfo _ => "defn" | .opaqueInfo _ => "opaque" | .inductInfo _ => "induct"
@@ -185,8 +201,11 @@ def closure (cfg : Config) : IO Unit := do
   let w ← runMetaM env ((Walk.new env).visit names)
   let rows := names.filterMap fun n => do
     let info ← env.find? n
-    some (n.toString, Json.mkObj [("kind", Json.str (kindOf info)), ("hash", toJson ((w.hash? n).map hex16)),
-      ("refs", Json.arr ((contentRefs env proofs n).toArray.map (Json.str ·.toString)))])
+    let ind := (inductOf? info).getD n
+    some (n.toString, Json.mkObj ([("kind", Json.str (kindOf info)), ("hash", toJson ((w.hash? n).map hex16)),
+      ("refs", Json.arr ((contentRefs env proofs n).toArray.map (Json.str ·.toString)))] ++
+      (if info matches .inductInfo _ then [("structure", toJson (isStructure env n))] else []) ++
+      (if (inductOf? info).isSome then [("induct", Json.str ind.toString), ("structure", toJson (isStructure env ind))] else [])))
   IO.FS.writeFile cfg.out (Json.mkObj rows.toList).compress
   IO.println s!"closure of {roots.size} constants: {names.size}"
 
@@ -217,11 +236,22 @@ def exportCone (cfg : Config) : IO Unit := do
     let extra ← match info with
       | .defnInfo v => do pure [("value", toJson (← encExpr v.value)), ("hints", encHints v.hints)]
       | .thmInfo v => do pure [("value", toJson (← encExpr v.value))]
+      | .inductInfo v => do
+        let c := (env.find? v.ctors.head!).get!
+        pure [("numParams", toJson v.numParams),
+          ("ctor", Json.mkObj [("name", encName c.name), ("type", toJson (← encExpr c.type))])]
+      | .ctorInfo v => pure [("induct", encName v.induct)]
+      | .recInfo v => pure [("induct", encName v.all.head!)]
       | _ => pure []
     return Json.mkObj (base ++ extra)
-  let bad := names.filter fun n => !((env.find? n).any fun i => i matches .defnInfo _ | .thmInfo _)
+  let rebuildable (n : Name) : Bool := match env.find? n with
+    | some (.defnInfo _) | some (.thmInfo _) => true
+    | some (.inductInfo _) => isStructure env n
+    | some i => (inductOf? i).any (isStructure env)
+    | none => false
+  let bad := names.filter (!rebuildable ·)
   unless bad.isEmpty do
-    throw (IO.userError s!"only definitions and theorems can be rebuilt; not {bad.extract 0 5}")
+    throw (IO.userError s!"only definitions, theorems and structures can be rebuilt; not {bad.extract 0 5}")
   let (consts, st) := (names.mapM fun n => enc (env.find? n).get!).run {}
   IO.FS.writeFile cfg.out (Json.mkObj [("spec", "ltb-bridge-cone/1"), ("namespace", Json.str cfg.ns),
     ("from", Json.mkObj [("library", Json.str cfg.fromLibrary), ("commit", Json.str cfg.fromCommit),
