@@ -307,6 +307,53 @@ assert not ax["sorry"] and set(ax["axioms"]) <= {"propext", "Classical.choice", 
 EOF7
 echo "ok: a bridge from A's double to B's, its old copy with A's hash"
 
+# bridge-export of a large cone takes time linear in its expression nodes. The cone is one of core
+# Lean's own constants (the definitions and theorems under a few of its entry points: some 13,000
+# constants, 500,000 expression nodes), exported at once. Before 0.19.2 the array of nodes was copied at
+# every node added, and a few seconds became minutes. The time limit is far above the
+# first and far below the second. Every node must refer to earlier nodes only, as `bridge_import` reads
+# them, and each constant to nodes that exist.
+python3 - "$bin" "$work" <<'EOF13'
+import json, subprocess, sys, time
+from pathlib import Path
+binary, work = sys.argv[1], Path(sys.argv[2])
+LIMIT = 120  # seconds
+def run(sub, *args, timeout=None):
+    return subprocess.run(["lake", "env", binary, sub, "--import", "Lean", *args], cwd=work / "a", check=True,
+                          stdout=subprocess.PIPE, text=True, timeout=timeout).stdout
+entry = ["Lean.Elab.Term.elabTerm", "Lean.Elab.Command.elabCommand", "Lean.Elab.Tactic.evalTactic", "Lean.Meta.whnf",
+         "Lean.Meta.simp", "Lean.Meta.Grind.main", "Lean.Elab.Tactic.Omega.omega", "Lean.Elab.Term.Do.elabDo",
+         "Lean.IR.compile", "Lean.Server.FileWorker.workerMain", "Lean.Elab.Deriving.mkInstanceCmds",
+         "Std.HashMap.insert", "Std.DHashMap.Const.get_insert", "Array.qsort", "List.perm_iff_count",
+         "Int.emod_emod_of_dvd", "BitVec.mul_comm"]
+(work / "big-entry.json").write_text(json.dumps(entry))
+run("bridge-hashes", "--names", str(work / "big-entry.json"), "--out", str(work / "big-here.json"))
+(work / "big-roots.json").write_text(json.dumps(sorted(json.loads((work / "big-here.json").read_text()))))  # those this Lean has
+run("bridge-closure", "--names", str(work / "big-roots.json"), "--out", str(work / "big-closure.json"))
+names = sorted(n for n, r in json.loads((work / "big-closure.json").read_text()).items() if r["kind"] in ("defn", "thm"))
+(work / "big-names.json").write_text(json.dumps(names))
+start = time.monotonic()
+try:
+    run("bridge-export", "--names", str(work / "big-names.json"), "--namespace", "Big", "--from-library", "lean4",
+        "--from-commit", "A", "--out", str(work / "big-cone.json"), timeout=LIMIT)
+except subprocess.TimeoutExpired:
+    sys.exit(f"FAIL: bridge-export of {len(names)} constants did not end in {LIMIT} s: is it linear in the nodes?")
+took = time.monotonic() - start
+cone = json.loads((work / "big-cone.json").read_text())
+levels, exprs, consts = cone["levels"], cone["exprs"], cone["consts"]
+assert len(consts) == len(names) and len(exprs) >= 200_000, \
+    f"{len(consts)} constants, {len(exprs)} nodes: too small a cone to tell; choose other entry points"
+LEVEL_KIDS = {"succ": (1,), "max": (1, 2), "imax": (1, 2)}
+EXPR_KIDS = {"app": (1, 2), "lam": (3, 4), "pi": (3, 4), "let": (2, 3, 4), "alias": (1,), "proj": (3,)}
+for i, n in enumerate(levels):
+    assert all(n[k] < i for k in LEVEL_KIDS.get(n[0], ())), ("level", i, n)
+for i, n in enumerate(exprs):
+    assert all(n[k] < i for k in EXPR_KIDS.get(n[0], ())), ("expr", i, n)
+    assert all(l < len(levels) for l in ([n[1]] if n[0] == "sort" else n[2] if n[0] == "const" else [])), ("expr", i, n)
+assert all(c[k] < len(exprs) for c in consts for k in ("type", "value") if k in c)
+print(f"ok: bridge-export of a large cone ({len(consts)} constants, {len(exprs)} expression nodes) in {took:.1f} s")
+EOF13
+
 # Above `double`: `double_triple` and `double_zero`, stale underneath in B, and `quad` and the
 # structure `DoubleBig`, added to both versions here. With `double`'s bridge in B's environment, their
 # meaning hashes with `double` keeping its old hash (the bridge.restored facet) are A's.

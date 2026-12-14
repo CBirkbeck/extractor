@@ -109,8 +109,11 @@ partial def encLevel (l : Level) : EncM Nat := do
     | .imax a b => do pure (Json.arr #["imax", toJson (← encLevel a), toJson (← encLevel b)])
     | .param n => pure (Json.arr #["param", encName n])
     | .mvar _ => pure (Json.arr #["mvar"])
-  modify fun s => { s with levels := s.levels.push j, levelIdx := s.levelIdx.insert l s.levels.size }
-  return (← get).levels.size - 1
+  -- The index is read before the push: `s.levels.size` after it would keep the array shared, and
+  -- the push would copy it, at every node.
+  modifyGet fun s =>
+    let i := s.levels.size
+    (i, { s with levels := s.levels.push j, levelIdx := s.levelIdx.insert l i })
 
 def encBinder : BinderInfo → String
   | .default => "d" | .implicit => "i" | .strictImplicit => "s" | .instImplicit => "c"
@@ -133,8 +136,10 @@ partial def encExpr (e : Expr) : EncM Nat := do
     | .mdata _ b => do pure (Json.arr #["alias", toJson (← encExpr b)])
     | .proj s i b => do pure (Json.arr #["proj", encName s, toJson i, toJson (← encExpr b)])
     | .fvar _ | .mvar _ => pure (Json.arr #["bad"])
-  modify fun s => { s with exprs := s.exprs.push j, exprIdx := s.exprIdx.insert e s.exprs.size }
-  return (← get).exprs.size - 1
+  -- As in `encLevel`: the index is read before the push, which is then in place.
+  modifyGet fun s =>
+    let i := s.exprs.size
+    (i, { s with exprs := s.exprs.push j, exprIdx := s.exprIdx.insert e i })
 
 def encHints : ReducibilityHints → Json
   | .opaque => "opaque" | .abbrev => "abbrev" | .regular h => toJson h.toNat

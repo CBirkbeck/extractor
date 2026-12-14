@@ -233,7 +233,9 @@ lake env trust-extract bridge-export  --import <Module> --names <cone.json> [--g
 references: a definition's type and value, a theorem's statement, and its proof when listed in
 `--proofs`. `bridge-hashes` gives named constants their kind and meaning hash where they exist.
 `bridge-export` (old version) writes the cone file: the kernel terms as a DAG, each constant's old
-meaning hash, and the goals asked for.
+meaning hash, and the goals asked for, in time linear in the cone's expression nodes (since 0.19.2;
+before, the array of nodes was copied at every node added: a cone of 238,000 nodes took 78 s, where
+it takes 2 s).
 
 **Restored hashes.** In an environment with a library and the bridges (a bridges repository that
 requires both), `extract --restored <Module>` (the module holding the bridges, which every part then
@@ -269,5 +271,6 @@ identical, overlays version B (`test/fixture-b`: a definition changed, a stateme
 changed, a binder and a theorem renamed), extracts again, and checks how each hash moves, the edges
 of each notion and the facets. It also checks extraction in parts (in one run, and part by part then
 merged), skipped modules, the upstream closure, the kernel check (which must catch a dropped edge),
-the well-definedness facet, and the attributes facet. With `KEEP_DIR`, it keeps the datasets: they
+the well-definedness facet, the attributes facet, and that `bridge-export` of a large cone (of core
+Lean's own constants) ends within a time limit. With `KEEP_DIR`, it keeps the datasets: they
 are the test vectors of specs, evidence-core and referee-site.
