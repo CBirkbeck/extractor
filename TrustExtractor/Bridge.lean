@@ -130,6 +130,9 @@ partial def encExpr (e : Expr) : EncM Nat := do
       pure (Json.arr #["let", encName n, toJson (← encExpr t), toJson (← encExpr v), toJson (← encExpr b), toJson nd])
     | .lit (.natVal k) => pure (Json.arr #["nat", toJson (toString k)])
     | .lit (.strVal s) => pure (Json.arr #["str", Json.str s])
+    -- A byte array literal (Lean 4.38's `Literal.byteArrayVal`): `["bytes", its bytes as numbers]`,
+    -- as upstream writes it and TrustAnnotations' `bridge_import` reads it.
+    | .lit (.byteArrayVal v) => pure (Json.arr #["bytes", Json.arr (v.data.map (toJson ·.toNat))])
     | .mdata _ b => do pure (Json.arr #["alias", toJson (← encExpr b)])
     | .proj s i b => do pure (Json.arr #["proj", encName s, toJson i, toJson (← encExpr b)])
     | .fvar _ | .mvar _ => pure (Json.arr #["bad"])

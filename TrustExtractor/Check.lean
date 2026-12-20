@@ -277,7 +277,11 @@ def mkBlock (ren : Std.HashMap Name Name) (erase? : Bool) (want : Bool) (b : Nam
     let types : List InductiveType := (inds.zip indTypes).map fun (i, t) =>
       { name := r i.name, type := R t
         ctors := (ctors.filter (·.induct == i.name)).map fun c =>
-          { name := r c.name, type := R (ctorType.getD c.name c.type) } }
+          { name := r c.name, type := R (ctorType.getD c.name c.type) }
+        -- Lean 4.38: the kernel checks an inductive type's flags rather than computing them; the
+        -- rebuilt block keeps the original's, as `Lean.Replay` does (upstream does the same).
+        isImpredicative := i.isImpredicative, isK := i.isK, hasProjections := i.hasProjections
+        hasEta := i.hasEta, hasLargeElim := i.hasLargeElim }
     let names := (inds.map (·.name) ++ ctors.map (·.name) ++ recs.map (·.name)).toArray
     return { names, consts, mentions := ← mentionsOf (indTypes ++ ctorTypes).toArray
              decl? := if want then some (.inductDecl v.levelParams v.numParams types v.isUnsafe) else none }
